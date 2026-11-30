@@ -1,21 +1,7 @@
 import { readSheet } from 'read-excel-file/browser';
 import writeXlsxFile from 'write-excel-file/browser';
-
-// Session token held strictly in JavaScript memory (never localStorage/sessionStorage)
-let memoryAuthToken: string | null = null;
-let onUnauthorizedCallback: (() => void) | null = null;
-
-export function setAuthToken(token: string | null): void {
-  memoryAuthToken = token;
-}
-
-export function getAuthToken(): string | null {
-  return memoryAuthToken;
-}
-
-export function setUnauthorizedHandler(cb: (() => void) | null): void {
-  onUnauthorizedCallback = cb;
-}
+import { auth } from '../firebase.ts';
+import { dispatchFirestoreApi, getInvoiceForPdf, ServiceError } from './firestoreService.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -38,48 +24,37 @@ export async function apiRequest<T = any>(
     headers?: Record<string, string>;
   } = {}
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    ...(options.headers || {}),
-  };
-
-  if (memoryAuthToken) {
-    headers['Authorization'] = `Bearer ${memoryAuthToken}`;
-  }
-
-  let bodyStr: string | undefined;
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    bodyStr = JSON.stringify(options.body);
-  }
-
-  const res = await fetch(`/api${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: bodyStr,
-  });
-
-  const contentType = res.headers.get('content-type') || '';
-  const data = contentType.includes('application/json') ? await res.json() : await res.text();
-
-  if (!res.ok) {
-    if (res.status === 401 && memoryAuthToken && onUnauthorizedCallback) {
-      memoryAuthToken = null;
-      onUnauthorizedCallback();
+  try {
+    return await dispatchFirestoreApi<T>(path, options.method || 'GET', options.body);
+  } catch (err: any) {
+    if (err instanceof ServiceError) {
+      throw new ApiError(err.message, err.status, err.code, err.details);
     }
-    const msg = typeof data === 'object' && data?.error ? data.error : `Request failed (${res.status})`;
-    throw new ApiError(msg, res.status, typeof data === 'object' ? data?.code : undefined, data);
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    throw new ApiError(err?.message || 'Request failed.', 500);
   }
-
-  return data as T;
 }
 
 export async function downloadInvoicePdf(invoiceId: number, fallbackFilename?: string): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (memoryAuthToken) {
-    headers['Authorization'] = `Bearer ${memoryAuthToken}`;
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to download invoice PDFs.');
   }
 
-  const res = await fetch(`/api/invoices/${invoiceId}/pdf`, { headers });
+  const invoice = await getInvoiceForPdf(invoiceId);
+  const idToken = await user.getIdToken();
+
+  const res = await fetch('/api/pdf/render', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ invoice }),
+  });
+
   if (!res.ok) {
     let msg = 'Failed to download PDF.';
     try {
@@ -94,7 +69,10 @@ export async function downloadInvoicePdf(invoiceId: number, fallbackFilename?: s
   const blob = await res.blob();
   const disposition = res.headers.get('content-disposition') || '';
   const match = /filename="([^"]+)"/.exec(disposition);
-  const filename = match?.[1] || fallbackFilename || `Solanki_Tax_Invoice_${invoiceId}.pdf`;
+  const filename =
+    match?.[1] ||
+    fallbackFilename ||
+    `Solanki_Tax_Invoice_${invoice.invoice_number ?? `DRAFT_${invoice.id}`}.pdf`;
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

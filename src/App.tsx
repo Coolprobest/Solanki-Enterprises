@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   LayoutDashboard,
   FilePlus2,
@@ -13,9 +14,15 @@ import {
   X,
   FlaskConical,
 } from 'lucide-react';
-import { apiRequest, setAuthToken, setUnauthorizedHandler } from './lib/api.ts';
+import { auth } from './firebase.ts';
+import {
+  clearWorkspaceSession,
+  ensureWorkspaceSession,
+  UnauthorizedWorkspaceError,
+} from './lib/firestoreService.ts';
 import type { BusinessSettings, InvoiceRecord, UserProfile } from './shared/types.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ToastContainer, type ToastMessage } from './components/Toast.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { CreateInvoicePage } from './pages/CreateInvoicePage.tsx';
@@ -36,12 +43,13 @@ type NavKey =
   | 'reports'
   | 'settings';
 
-export default function App() {
+function BillingWorkspaceApp() {
   const [booting, setBooting] = useState(true);
-  const [needsSetup, setNeedsSetup] = useState(false);
   const [businessName, setBusinessName] = useState('SOLANKI ENTERPRISES');
   const [user, setUser] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
+  const [unauthorizedEmail, setUnauthorizedEmail] = useState<string | null>(null);
+  const [unauthorizedMessage, setUnauthorizedMessage] = useState<string | null>(null);
 
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -64,51 +72,70 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const checkAuthStatus = useCallback(async () => {
-    try {
-      const res = await apiRequest<{ needsSetup: boolean; businessName: string }>('/auth/status');
-      setNeedsSetup(res.needsSetup);
-      setBusinessName(res.businessName || 'SOLANKI ENTERPRISES');
-    } catch {
-      // ignore
-    } finally {
-      setBooting(false);
-    }
-  }, []);
+  const sessionSeqRef = React.useRef(0);
+
+  const hydrateFromFirebaseUser = useCallback(
+    async (fbUser: FirebaseUser | null) => {
+      const seq = ++sessionSeqRef.current;
+
+      if (!fbUser) {
+        clearWorkspaceSession();
+        setUser(null);
+        setSettings(null);
+        setUnauthorizedEmail(null);
+        setUnauthorizedMessage(null);
+        setBooting(false);
+        return;
+      }
+
+      setBooting(true);
+      setUnauthorizedEmail(null);
+      setUnauthorizedMessage(null);
+      try {
+        const session = await ensureWorkspaceSession(fbUser);
+        if (seq !== sessionSeqRef.current) return;
+        setUser(session.user);
+        setSettings(session.settings);
+        setBusinessName(session.settings.business_name);
+      } catch (err: any) {
+        if (seq !== sessionSeqRef.current) return;
+        clearWorkspaceSession();
+        setUser(null);
+        setSettings(null);
+        if (err instanceof UnauthorizedWorkspaceError) {
+          setUnauthorizedEmail(err.email);
+          setUnauthorizedMessage(err.message);
+        } else {
+          notify('error', err?.message || 'Failed to initialize Firestore workspace session.');
+        }
+      } finally {
+        if (seq === sessionSeqRef.current) {
+          setBooting(false);
+        }
+      }
+    },
+    [notify]
+  );
 
   useEffect(() => {
-    checkAuthStatus();
-    setUnauthorizedHandler(() => {
-      setUser(null);
-      setSettings(null);
-      notify('error', 'Your session has expired. Please sign in again.');
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      void hydrateFromFirebaseUser(fbUser);
     });
-    return () => setUnauthorizedHandler(null);
-  }, [checkAuthStatus, notify]);
-
-  const handleAuthenticated = async (loggedInUser: UserProfile) => {
-    setUser(loggedInUser);
-    setNeedsSetup(false);
-    try {
-      const meRes = await apiRequest<{ user: UserProfile; settings: BusinessSettings }>('/auth/me');
-      setSettings(meRes.settings);
-      setBusinessName(meRes.settings.business_name);
-    } catch {
-      // ignore
-    }
-  };
+    return () => unsubscribe();
+  }, [hydrateFromFirebaseUser]);
 
   const handleLogout = async () => {
+    clearWorkspaceSession();
     try {
-      await apiRequest('/auth/logout', { method: 'POST' });
+      await signOut(auth);
     } catch {
       // ignore
     }
-    setAuthToken(null);
     setUser(null);
     setSettings(null);
+    setUnauthorizedEmail(null);
+    setUnauthorizedMessage(null);
     setActiveNav('dashboard');
-    checkAuthStatus();
   };
 
   const handleNavigate = (page: string, payload?: any) => {
@@ -139,9 +166,14 @@ export default function App() {
     return (
       <>
         <AuthScreen
-          needsSetup={needsSetup}
           businessName={businessName}
-          onAuthenticated={handleAuthenticated}
+          unauthorizedEmail={unauthorizedEmail}
+          unauthorizedMessage={unauthorizedMessage}
+          onRetrySession={() => {
+            if (auth.currentUser) {
+              void hydrateFromFirebaseUser(auth.currentUser);
+            }
+          }}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>
@@ -361,5 +393,13 @@ export default function App() {
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <BillingWorkspaceApp />
+    </ErrorBoundary>
   );
 }

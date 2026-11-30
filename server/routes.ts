@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Router, type Response } from 'express';
 import { db, writeAuditLog } from './db.ts';
 import {
@@ -1486,6 +1488,140 @@ apiRouter.get('/invoices/:id/pdf', requireAuth, async (req, res) => {
     res.send(pdfBuffer);
   } catch (err) {
     handleError(res, err, 'Failed to generate invoice PDF.');
+  }
+});
+
+// Stateless Firebase-ID-token-verified PDF rendering endpoint for Firestore invoices
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+let cachedFirebaseProjectId: string | null = null;
+
+function getFirebaseProjectId(): string {
+  if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
+  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+  cachedFirebaseProjectId = String(raw.projectId || '').trim();
+  return cachedFirebaseProjectId;
+}
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedGoogleCerts && cachedGoogleCerts.expiresAt > now) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    if (cachedGoogleCerts) return cachedGoogleCerts.certs;
+    throw new Error('Failed to fetch Google verification certificates.');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const match = /max-age=(\d+)/i.exec(cc);
+  const maxAgeSec = match ? Math.max(60, Number(match[1])) : 3600;
+  cachedGoogleCerts = { certs, expiresAt: now + maxAgeSec * 1000 };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): any {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf-8'));
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; email: string }> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    const e: any = new Error('Malformed authentication token.');
+    e.statusCode = 401;
+    throw e;
+  }
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+  const projectId = getFirebaseProjectId();
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string') {
+    const e: any = new Error('Unsupported token signing algorithm.');
+    e.statusCode = 401;
+    throw e;
+  }
+
+  const certs = await getGooglePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    const e: any = new Error('Token signing certificate not recognized.');
+    e.statusCode = 401;
+    throw e;
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigBuf = Buffer.from(sigB64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  if (!verifier.verify(certPem, sigBuf)) {
+    const e: any = new Error('Invalid authentication token signature.');
+    e.statusCode = 401;
+    throw e;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !projectId ||
+    payload.aud !== projectId ||
+    payload.iss !== `https://securetoken.google.com/${projectId}` ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300 ||
+    payload.email_verified !== true
+  ) {
+    const e: any = new Error('Authentication token expired or invalid for this workspace.');
+    e.statusCode = 401;
+    throw e;
+  }
+
+  return { uid: payload.sub, email: String(payload.email || '').toLowerCase() };
+}
+
+apiRouter.post('/pdf/render', async (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required to download invoice PDF.' });
+      return;
+    }
+
+    await verifyFirebaseIdToken(token);
+
+    const invoice = req.body?.invoice;
+    if (
+      !invoice ||
+      typeof invoice !== 'object' ||
+      !invoice.buyer_name ||
+      !Array.isArray(invoice.items) ||
+      !invoice.supplier_snapshot
+    ) {
+      res.status(400).json({ error: 'Valid invoice payload is required to render PDF.' });
+      return;
+    }
+
+    const pdfBuffer = await generateInvoicePdfBuffer(invoice);
+    const numPart =
+      invoice.invoice_number != null
+        ? String(invoice.invoice_number).replace(/[^0-9A-Za-z_-]/g, '')
+        : `DRAFT_${String(invoice.id || '0').replace(/[^0-9A-Za-z_-]/g, '')}`;
+    const cancelSuffix = invoice.status === 'CANCELLED' ? '_CANCELLED' : '';
+    const filename = `Solanki_Tax_Invoice_${numPart}${cancelSuffix}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdfBuffer);
+  } catch (err) {
+    handleError(res, err, 'Failed to render invoice PDF.');
   }
 });
 

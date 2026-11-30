@@ -57,6 +57,7 @@
         "categories": { "type": "array" },
         "units": { "type": "array" },
         "memberEmails": { "type": "array" },
+        "adminEmails": { "type": "array" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "nextSequence": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -68,6 +69,7 @@
         "starting_invoice_number",
         "numbering_policy",
         "memberEmails",
+        "adminEmails",
         "ownerUid",
         "nextSequence",
         "createdAt",
@@ -86,11 +88,12 @@
         "role": { "type": "string", "enum": ["ADMIN", "EMPLOYEE"], "maxLength": 20 },
         "isActive": { "type": "boolean" },
         "permissions": { "type": "object" },
+        "adminEmails": { "type": "array" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["numericId", "uid", "name", "email", "role", "isActive", "permissions", "createdByUid", "createdAt", "updatedAt"]
+      "required": ["numericId", "uid", "name", "email", "role", "isActive", "permissions", "adminEmails", "createdByUid", "createdAt", "updatedAt"]
     },
     "CustomerDoc": {
       "title": "Customer",
@@ -373,10 +376,11 @@
         "userUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "memberEmails": { "type": "array" },
+        "adminEmails": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["numericId", "action", "entity_type", "entity_id", "userUid", "userName", "memberEmails", "createdAt", "updatedAt"]
+      "required": ["numericId", "action", "entity_type", "entity_id", "userUid", "userName", "memberEmails", "adminEmails", "createdAt", "updatedAt"]
     }
   },
   "firestore": {

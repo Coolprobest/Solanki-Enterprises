@@ -486,7 +486,7 @@ service cloud.firestore {
     // COLLECTION RULES
     // =========================================================================
 
-    // 1. Private User Profiles (PII Isolated)
+    // 1. Private User Profiles (PII Isolated; non-admin creation gated by workspace membership)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isBootstrapAdmin();
@@ -501,6 +501,7 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().email == request.auth.token.email
             && incoming().role == 'EMPLOYEE'
+            && isWorkspaceMember('solanki')
           )
         );
       allow update: if isValidId(userId)
@@ -545,7 +546,7 @@ service cloud.firestore {
     match /workspaces/{workspaceId} {
       allow get: if isValidId(workspaceId)
         && isVerifiedUser()
-        && (isBootstrapAdmin() || request.auth.token.email in existing().memberEmails);
+        && (isBootstrapAdmin() || (resource != null && request.auth.token.email in existing().memberEmails));
       allow list: if isVerifiedUser()
         && (isBootstrapAdmin() || request.auth.token.email in resource.data.memberEmails);
       allow create: if isValidId(workspaceId)
@@ -577,7 +578,7 @@ service cloud.firestore {
       match /staff/{staffId} {
         allow get: if isValidId(workspaceId) && isValidId(staffId)
           && isVerifiedUser()
-          && (isAdmin() || existing().email == request.auth.token.email);
+          && (isAdmin() || (resource != null && existing().email == request.auth.token.email));
         allow list: if isVerifiedUser()
           && (isBootstrapAdmin() || request.auth.token.email in resource.data.adminEmails);
         allow create: if isValidId(workspaceId) && isValidId(staffId)
@@ -669,7 +670,7 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // 7. Internal FEFO Inventory Batches
+      // 7. Internal FEFO Inventory Batches (supports atomic product+opening-stock creation via existsAfter)
       match /batches/{batchId} {
         allow get: if isValidId(workspaceId) && isValidId(batchId)
           && isWorkspaceMember(workspaceId);
@@ -681,7 +682,7 @@ service cloud.firestore {
           && isCreateTimestampValid(incoming())
           && incoming().createdByUid == request.auth.uid
           && isWorkspaceMember(workspaceId)
-          && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/products/$(string(incoming().productId)));
+          && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/products/$(string(incoming().productId)));
         allow update: if isValidId(workspaceId) && isValidId(batchId)
           && isVerifiedUser()
           && isValidBatch(incoming())

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Save, UserPlus, KeyRound, ShieldCheck, X } from 'lucide-react';
+import { Save, UserPlus, ShieldCheck, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
 import { INDIAN_STATES } from '../shared/gst.ts';
 import type { BusinessSettings, UserPermissions, UserProfile, UserRole } from '../shared/types.ts';
@@ -50,13 +50,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [empForm, setEmpForm] = useState({
     name: '',
     email: '',
-    password: '',
     role: 'EMPLOYEE' as UserRole,
     is_active: true,
     permissions: { ...DEFAULT_EMP_PERMS },
   });
   const [savingEmp, setSavingEmp] = useState(false);
-  const [issuedResetCode, setIssuedResetCode] = useState<{ email: string; code: string } | null>(null);
 
   const loadSettingsData = useCallback(async () => {
     try {
@@ -101,7 +99,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setEmpForm({
       name: '',
       email: '',
-      password: '',
       role: 'EMPLOYEE',
       is_active: true,
       permissions: { ...DEFAULT_EMP_PERMS },
@@ -114,7 +111,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setEmpForm({
       name: u.name,
       email: u.email,
-      password: '',
       role: u.role,
       is_active: u.is_active,
       permissions: { ...u.permissions },
@@ -142,7 +138,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           method: 'POST',
           body: empForm,
         });
-        notify('success', `Employee account created for ${empForm.name}.`);
+        notify('success', `Authorized ${empForm.name} (${empForm.email}) to sign in with Google.`);
       }
       setEmpModalOpen(false);
       loadSettingsData();
@@ -150,18 +146,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       notify('error', err?.message || 'Failed to save employee.');
     } finally {
       setSavingEmp(false);
-    }
-  };
-
-  const handleIssueResetCode = async (u: UserProfile) => {
-    try {
-      const res = await apiRequest<{ resetCode: string; email: string }>(`/users/${u.id}/reset-code`, {
-        method: 'POST',
-      });
-      setIssuedResetCode({ email: res.email, code: res.resetCode });
-      notify('success', `One-time password reset code generated for ${u.name}.`);
-    } catch (err: any) {
-      notify('error', err?.message || 'Failed to generate reset code.');
     }
   };
 
@@ -472,7 +456,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div>
                   <h2 className="text-sm font-semibold text-slate-900">Employee Accounts &amp; RBAC</h2>
                   <p className="text-xs text-slate-500">
-                    All role checks and permissions are strictly enforced on the backend API
+                    Authorize employee Google accounts and manage Firestore-enforced roles &amp; permissions
                   </p>
                 </div>
                 <button
@@ -481,35 +465,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800"
                 >
                   <UserPlus className="w-4 h-4" />
-                  Add Employee
+                  Authorize Employee
                 </button>
               </div>
-
-              {issuedResetCode && (
-                <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-md flex items-center justify-between gap-4 text-xs">
-                  <div>
-                    Password reset code for <strong>{issuedResetCode.email}</strong>:{' '}
-                    <span className="font-mono font-bold text-blue-900 bg-white px-2 py-0.5 border border-blue-200 rounded">
-                      {issuedResetCode.code}
-                    </span>{' '}
-                    (Valid 24h. Share privately with the employee to reset their password on the Sign In screen.)
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIssuedResetCode(null)}
-                    className="text-blue-700 hover:text-blue-900"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
 
               <div className="border border-slate-200 rounded-md overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <tr>
                       <th className="py-2.5 px-4 text-left">Name</th>
-                      <th className="py-2.5 px-4 text-left">Email</th>
+                      <th className="py-2.5 px-4 text-left">Google Email</th>
                       <th className="py-2.5 px-4 text-left">Role</th>
                       <th className="py-2.5 px-4 text-left">Status</th>
                       <th className="py-2.5 px-4 text-right">Actions</th>
@@ -532,14 +497,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           </span>
                         </td>
                         <td className="py-2.5 px-4 text-right space-x-2">
-                          <button
-                            type="button"
-                            onClick={() => handleIssueResetCode(u)}
-                            className="inline-flex items-center gap-1 text-slate-600 hover:text-blue-700 font-medium"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            Reset Code
-                          </button>
                           <button
                             type="button"
                             onClick={() => openEditEmployee(u)}
@@ -619,31 +576,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
 
               {!editingUser && (
-                <>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Email *</label>
-                    <input
-                      type="email"
-                      required
-                      value={empForm.email}
-                      onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
-                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Initial Password (min 6 chars) *
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={empForm.password}
-                      onChange={(e) => setEmpForm({ ...empForm, password: e.target.value })}
-                      className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                    />
-                  </div>
-                </>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Google Email Address *</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="employee@gmail.com"
+                    value={empForm.email}
+                    onChange={(e) => setEmpForm({ ...empForm, email: e.target.value })}
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    The employee will sign in directly using this Google account.
+                  </p>
+                </div>
               )}
 
               <div className="grid grid-cols-2 gap-3">
@@ -715,7 +661,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   disabled={savingEmp}
                   className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50"
                 >
-                  {savingEmp ? 'Saving...' : editingUser ? 'Save Changes' : 'Create Employee'}
+                  {savingEmp ? 'Saving...' : editingUser ? 'Save Changes' : 'Authorize Employee'}
                 </button>
               </div>
             </form>
