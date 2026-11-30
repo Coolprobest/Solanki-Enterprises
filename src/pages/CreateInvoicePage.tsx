@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   Trash2,
@@ -11,6 +12,8 @@ import {
   AlertTriangle,
   X,
   RotateCcw,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
 import { apiRequest, downloadInvoicePdf } from '../lib/api.ts';
 import {
@@ -44,7 +47,7 @@ const emptyLine = (): InvoiceItemInput => ({
   product_id: null,
   product_name: '',
   hsn_code: '',
-  gst_rate: 18,
+  gst_rate: 0,
   quantity: 1,
   rate: 0,
   discount_type: 'PERCENT',
@@ -89,6 +92,8 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   // Line items + autocomplete state
   const [items, setItems] = useState<InvoiceItemInput[]>([emptyLine()]);
   const [activeProductRow, setActiveProductRow] = useState<number | null>(null);
+  const [productFilterActive, setProductFilterActive] = useState(false);
+  const [highlightedProductIdx, setHighlightedProductIdx] = useState(0);
 
   // Quick Add Customer Modal
   const [showNewCustomerModal, setShowNewCustomerModal] = useState(false);
@@ -113,8 +118,11 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
   const canEditNumber = user.role === 'ADMIN' || user.permissions.canEditInvoiceNumber;
   const customerDropdownRef = useRef<HTMLDivElement>(null);
+  const productAnchorRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const productInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const productMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const loadMasterData = async () => {
+  const loadMasterData = useCallback(async (silentRefresh = false) => {
     try {
       const [custRes, prodRes, numRes] = await Promise.all([
         apiRequest<{ customers: Customer[] }>('/customers'),
@@ -124,18 +132,31 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
       setCustomers(custRes.customers);
       setProducts(prodRes.products);
       setNextAutoNumber(numRes.next_invoice_number);
-      if (!draftToEdit) {
+      if (!silentRefresh && !draftToEdit) {
         setInvoiceNumber(String(numRes.next_invoice_number));
         setInvoiceDate(numRes.today_ist);
       }
     } catch (err: any) {
-      notify('error', err?.message || 'Failed to load billing master data.');
+      if (!silentRefresh) {
+        notify('error', err?.message || 'Failed to load billing master data.');
+      }
     }
-  };
+  }, [draftToEdit, notify]);
 
   useEffect(() => {
-    loadMasterData();
-  }, []);
+    loadMasterData(false);
+  }, [loadMasterData]);
+
+  // Keep product stock and customer catalog fresh if updated in another browser tab
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        loadMasterData(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [loadMasterData]);
 
   // Load draft into editor when navigating from Invoice History
   useEffect(() => {
@@ -177,19 +198,91 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (customerDropdownRef.current && !customerDropdownRef.current.contains(target)) {
         setShowCustomerDropdown(false);
+      }
+      if (activeProductRow !== null) {
+        const anchor = productAnchorRefs.current[activeProductRow];
+        const insideAnchor = anchor ? anchor.contains(target) : false;
+        const insideMenu = productMenuRef.current ? productMenuRef.current.contains(target) : false;
+        if (!insideAnchor && !insideMenu) {
+          setActiveProductRow(null);
+          setProductFilterActive(false);
+        }
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [activeProductRow]);
 
   const productMap = useMemo(() => {
     const m = new Map<number, Product>();
     products.forEach((p) => m.set(p.id, p));
     return m;
   }, [products]);
+
+  const sortedProducts = useMemo(() => {
+    return [...products].sort((a, b) => {
+      const aInStock = a.available_stock > 0 ? 0 : 1;
+      const bInStock = b.available_stock > 0 ? 0 : 1;
+      if (aInStock !== bInStock) return aInStock - bInStock;
+      return a.name.localeCompare(b.name);
+    });
+  }, [products]);
+
+  const activeSuggestions = useMemo(() => {
+    if (activeProductRow === null) return [];
+    const rowItem = items[activeProductRow];
+    if (!rowItem) return [];
+    const q = productFilterActive ? rowItem.product_name.trim().toLowerCase() : '';
+    return sortedProducts
+      .filter(
+        (p) =>
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          p.hsn_code.toLowerCase().includes(q) ||
+          (p.category || '').toLowerCase().includes(q)
+      )
+      .slice(0, 100);
+  }, [activeProductRow, items, productFilterActive, sortedProducts]);
+
+  useEffect(() => {
+    setHighlightedProductIdx(0);
+  }, [activeProductRow, activeSuggestions.length]);
+
+  useLayoutEffect(() => {
+    if (activeProductRow === null) return;
+    const positionMenu = () => {
+      const anchor = productAnchorRefs.current[activeProductRow];
+      const menu = productMenuRef.current;
+      if (!anchor || !menu) return;
+      const rect = anchor.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const menuWidth = Math.min(Math.max(rect.width, 340), vw - 24);
+      const left = Math.min(Math.max(12, rect.left), vw - menuWidth - 12);
+      const menuHeight = Math.min(menu.offsetHeight || 260, 290);
+      const spaceBelow = vh - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const top =
+        spaceBelow < Math.min(200, menuHeight) && spaceAbove > spaceBelow
+          ? Math.max(12, rect.top - menuHeight - 4)
+          : Math.min(vh - menuHeight - 12, rect.bottom + 4);
+
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+      menu.style.width = `${Math.round(menuWidth)}px`;
+    };
+
+    positionMenu();
+    window.addEventListener('scroll', positionMenu, true);
+    window.addEventListener('resize', positionMenu);
+    return () => {
+      window.removeEventListener('scroll', positionMenu, true);
+      window.removeEventListener('resize', positionMenu);
+    };
+  }, [activeProductRow, activeSuggestions.length]);
 
   const taxType = useMemo(
     () => determineTaxType(settings.state, buyerState, buyerGstin, settings.gstin),
@@ -263,6 +356,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
       unit: p.unit,
     });
     setActiveProductRow(null);
+    setProductFilterActive(false);
   };
 
   const addRow = () => setItems((prev) => [...prev, emptyLine()]);
@@ -560,27 +654,45 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Search Saved Customer or Enter Buyer Name <span className="text-red-600">*</span>
               </label>
-              <input
-                type="text"
-                value={buyerName}
-                onFocus={() => setShowCustomerDropdown(true)}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setBuyerName(v);
-                  setCustomerSearch(v);
-                  setShowCustomerDropdown(true);
-                  if (!v.trim()) setCustomerId(null);
-                }}
-                placeholder="Type customer name, GSTIN, phone, or city..."
-                className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
-              />
+              <div className="relative">
+                <input
+                  type="text"
+                  value={buyerName}
+                  onFocus={() => setShowCustomerDropdown(true)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setBuyerName(v);
+                    setCustomerSearch(v);
+                    setShowCustomerDropdown(true);
+                    if (!v.trim()) setCustomerId(null);
+                  }}
+                  placeholder="Type customer name, GSTIN, phone, or city..."
+                  className="w-full rounded-md border border-slate-300 pl-3 pr-9 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Toggle saved customers"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setCustomerSearch('');
+                    setShowCustomerDropdown((prev) => !prev);
+                  }}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+              </div>
               {showCustomerDropdown && filteredCustomers.length > 0 && (
                 <div className="absolute z-30 mt-1 w-full bg-white border border-slate-200 rounded-md shadow-lg max-h-60 overflow-y-auto divide-y divide-slate-100">
                   {filteredCustomers.map((c) => (
                     <button
                       key={c.id}
                       type="button"
-                      onClick={() => selectCustomer(c)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectCustomer(c);
+                      }}
                       className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
@@ -762,8 +874,14 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
         {/* Section C: Dynamic Product Table */}
         <div className="bg-white border border-slate-200 rounded-lg overflow-visible">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">Invoice Line Items</h2>
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-slate-900">Invoice Line Items</h2>
+              <span className="text-xs text-slate-500">
+                {products.filter((p) => p.available_stock > 0).length} in stock · {products.length} catalog{' '}
+                {products.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
             <button
               type="button"
               onClick={addRow}
@@ -779,7 +897,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="py-2.5 px-2 text-center w-9">No.</th>
-                  <th className="py-2.5 px-2 text-left min-w-[220px]">Name of the Item</th>
+                  <th className="py-2.5 px-2 text-left min-w-[230px]">Name of the Item</th>
                   <th className="py-2.5 px-2 text-left w-24">HSN</th>
                   <th className="py-2.5 px-2 text-right w-18">GST %</th>
                   <th className="py-2.5 px-2 text-right w-20">Qty</th>
@@ -798,37 +916,95 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                   const rowCalc = calc.items[idx];
                   const linkedProduct = item.product_id ? productMap.get(item.product_id) : null;
                   const hasStockIssue = Boolean(item.product_id && stockWarnings[item.product_id]);
-                  const q = item.product_name.trim().toLowerCase();
-                  const suggestions =
-                    activeProductRow === idx
-                      ? products
-                          .filter(
-                            (p) =>
-                              !q ||
-                              p.name.toLowerCase().includes(q) ||
-                              p.hsn_code.toLowerCase().includes(q)
-                          )
-                          .slice(0, 10)
-                      : [];
 
                   return (
                     <tr key={idx} className={hasStockIssue ? 'bg-amber-50/40' : 'bg-white'}>
                       <td className="py-2 px-2 text-center font-mono text-slate-500">{idx + 1}</td>
 
-                      {/* Autocomplete Product Selector */}
-                      <td className="py-1.5 px-2 relative">
-                        <input
-                          type="text"
-                          value={item.product_name}
-                          onFocus={() => setActiveProductRow(idx)}
-                          onBlur={() => setTimeout(() => setActiveProductRow((cur) => (cur === idx ? null : cur)), 160)}
-                          onChange={(e) => {
-                            updateItem(idx, { product_name: e.target.value, product_id: null });
-                            setActiveProductRow(idx);
+                      {/* Searchable Product Combobox (Portal Dropdown — Never Clipped) */}
+                      <td className="py-1.5 px-2">
+                        <div
+                          ref={(el) => {
+                            productAnchorRefs.current[idx] = el;
                           }}
-                          placeholder="Search chemical / glassware..."
-                          className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-600"
-                        />
+                          className="relative"
+                        >
+                          <input
+                            ref={(el) => {
+                              productInputRefs.current[idx] = el;
+                            }}
+                            type="text"
+                            value={item.product_name}
+                            onFocus={() => {
+                              setActiveProductRow(idx);
+                              setProductFilterActive(false);
+                            }}
+                            onClick={() => {
+                              if (activeProductRow !== idx) {
+                                setActiveProductRow(idx);
+                                setProductFilterActive(false);
+                              }
+                            }}
+                            onChange={(e) => {
+                              updateItem(idx, {
+                                product_name: e.target.value,
+                                product_id: null,
+                                hsn_code: '',
+                                gst_rate: 0,
+                                rate: 0,
+                              });
+                              setActiveProductRow(idx);
+                              setProductFilterActive(true);
+                            }}
+                            onKeyDown={(e) => {
+                              if (activeProductRow !== idx) return;
+                              if (e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                setHighlightedProductIdx((cur) =>
+                                  activeSuggestions.length > 0 ? (cur + 1) % activeSuggestions.length : 0
+                                );
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                setHighlightedProductIdx((cur) =>
+                                  activeSuggestions.length > 0
+                                    ? (cur - 1 + activeSuggestions.length) % activeSuggestions.length
+                                    : 0
+                                );
+                              } else if (e.key === 'Enter' && activeSuggestions[highlightedProductIdx]) {
+                                e.preventDefault();
+                                selectProductForRow(idx, activeSuggestions[highlightedProductIdx]);
+                              } else if (e.key === 'Escape') {
+                                setActiveProductRow(null);
+                                setProductFilterActive(false);
+                              }
+                            }}
+                            placeholder="Select or search product..."
+                            className="w-full pl-2 pr-7 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600"
+                          />
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            aria-label="Open product options"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              if (activeProductRow === idx) {
+                                setActiveProductRow(null);
+                                setProductFilterActive(false);
+                              } else {
+                                setActiveProductRow(idx);
+                                setProductFilterActive(false);
+                                productInputRefs.current[idx]?.focus();
+                              }
+                            }}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                          >
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform ${
+                                activeProductRow === idx ? 'rotate-180 text-blue-700' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
                         {linkedProduct && (
                           <div
                             className={`text-[10px] mt-0.5 font-mono ${
@@ -839,60 +1015,27 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                             {linkedProduct.expired_stock > 0 && ` (${linkedProduct.expired_stock} exp)`}
                           </div>
                         )}
-                        {activeProductRow === idx && suggestions.length > 0 && (
-                          <div className="absolute left-2 right-2 top-9 z-40 bg-white border border-slate-200 rounded-md shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
-                            {suggestions.map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  selectProductForRow(idx, p);
-                                }}
-                                className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-medium text-slate-900 truncate">{p.name}</div>
-                                  <div className="text-[11px] text-slate-500 font-mono">
-                                    HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · {formatINR(p.selling_price)}/{p.unit}
-                                  </div>
-                                </div>
-                                <span
-                                  className={`text-[11px] font-mono shrink-0 ${
-                                    p.available_stock <= 0
-                                      ? 'text-red-700 font-semibold'
-                                      : p.available_stock <= p.min_stock_threshold
-                                      ? 'text-amber-700 font-semibold'
-                                      : 'text-emerald-700'
-                                  }`}
-                                >
-                                  {formatCompactNumber(p.available_stock)} {p.unit}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
                       </td>
 
                       <td className="py-1.5 px-1.5">
                         <input
                           type="text"
-                          value={item.hsn_code}
-                          onChange={(e) => updateItem(idx, { hsn_code: e.target.value })}
-                          placeholder="29022000"
-                          className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-blue-600"
+                          value={item.hsn_code || '—'}
+                          readOnly
+                          tabIndex={-1}
+                          title="Auto-filled from Products catalog (read-only)"
+                          className="w-full px-2 py-1.5 border border-slate-200 bg-slate-100/80 text-slate-600 rounded text-xs font-mono cursor-not-allowed focus:outline-none"
                         />
                       </td>
 
                       <td className="py-1.5 px-1.5">
                         <input
-                          type="number"
-                          min={0}
-                          max={28}
-                          step="0.5"
-                          value={item.gst_rate}
-                          onChange={(e) => updateItem(idx, { gst_rate: Number(e.target.value) })}
-                          className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs font-mono text-right focus:outline-none focus:border-blue-600"
+                          type="text"
+                          value={`${formatCompactNumber(item.gst_rate)}%`}
+                          readOnly
+                          tabIndex={-1}
+                          title="Auto-filled from Products catalog (read-only)"
+                          className="w-full px-2 py-1.5 border border-slate-200 bg-slate-100/80 text-slate-600 rounded text-xs font-mono text-right cursor-not-allowed focus:outline-none"
                         />
                       </td>
 
@@ -911,12 +1054,12 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
                       <td className="py-1.5 px-1.5">
                         <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={item.rate}
-                          onChange={(e) => updateItem(idx, { rate: Number(e.target.value) })}
-                          className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs font-mono text-right focus:outline-none focus:border-blue-600"
+                          type="text"
+                          value={Number(item.rate || 0).toFixed(2)}
+                          readOnly
+                          tabIndex={-1}
+                          title="Auto-filled from Products catalog (read-only)"
+                          className="w-full px-2 py-1.5 border border-slate-200 bg-slate-100/80 text-slate-600 rounded text-xs font-mono text-right cursor-not-allowed focus:outline-none"
                         />
                       </td>
 
@@ -1194,6 +1337,73 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Portal Product Selector Dropdown (renders above table overflow clipping) */}
+      {activeProductRow !== null &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={productMenuRef}
+            className="no-print fixed z-[100] bg-white border border-slate-300 rounded-md shadow-xl overflow-hidden"
+          >
+            <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+              <span>Catalog Products ({activeSuggestions.length})</span>
+              <span>Stock shown is available non-expired</span>
+            </div>
+            {activeSuggestions.length === 0 ? (
+              <div className="px-3 py-3 text-xs text-slate-500">
+                {products.length === 0
+                  ? 'No products in catalog yet. Add products under Products or type a custom item name.'
+                  : 'No matching catalog product. Keep typing to enter a custom line item.'}
+              </div>
+            ) : (
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                {activeSuggestions.map((p, sIdx) => {
+                  const isSelected = items[activeProductRow]?.product_id === p.id;
+                  const isHighlighted = sIdx === highlightedProductIdx;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onMouseEnter={() => setHighlightedProductIdx(sIdx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        selectProductForRow(activeProductRow, p);
+                      }}
+                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors ${
+                        isHighlighted ? 'bg-blue-50' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-start gap-1.5">
+                        <div className="w-3.5 pt-0.5 shrink-0">
+                          {isSelected && <Check className="w-3.5 h-3.5 text-blue-700" />}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 truncate">{p.name}</div>
+                          <div className="text-[11px] text-slate-500 font-mono truncate">
+                            HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · {formatINR(p.selling_price)}/{p.unit}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono shrink-0 ${
+                          p.available_stock <= 0
+                            ? 'text-red-700 font-semibold'
+                            : p.available_stock <= p.min_stock_threshold
+                            ? 'text-amber-700 font-semibold'
+                            : 'text-emerald-700 font-medium'
+                        }`}
+                      >
+                        {formatCompactNumber(p.available_stock)} {p.unit}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

@@ -148,17 +148,37 @@ function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
   }
 }
 
+function enforceProductCatalogFields(items: InvoiceItemInput[]): InvoiceItemInput[] {
+  const findProduct = db.prepare(
+    'SELECT id, hsn_code, gst_rate, selling_price FROM products WHERE id = ?'
+  );
+  return items.map((item) => {
+    if (!item.product_id) return item;
+    const prod = findProduct.get(item.product_id) as
+      | { id: number; hsn_code: string; gst_rate: number; selling_price: number }
+      | undefined;
+    if (!prod) return item;
+    return {
+      ...item,
+      hsn_code: prod.hsn_code || '',
+      gst_rate: Number(prod.gst_rate) || 0,
+      rate: Number(prod.selling_price) || 0,
+    };
+  });
+}
+
 /**
  * Saves or updates a DRAFT invoice. Does NOT allocate stock and does NOT reserve a permanent invoice number.
  */
 export function saveDraftInvoice(payload: InvoicePayload, user: UserProfile): InvoiceRecord {
-  validatePayload(payload, false);
+  const lockedItems = enforceProductCatalogFields(Array.isArray(payload.items) ? payload.items : []);
+  validatePayload({ ...payload, items: lockedItems }, false);
 
   const settings = getBusinessSettings();
   const invoiceDate = (payload.invoice_date || '').trim() || getTodayIST();
   const buyerState = (payload.buyer_state || '').trim() || settings.state;
   const taxType = determineTaxType(settings.state, buyerState, payload.buyer_gstin, settings.gstin);
-  const calc = calculateInvoiceTotals(payload.items, taxType);
+  const calc = calculateInvoiceTotals(lockedItems, taxType);
 
   const tx = db.transaction((): number => {
     let invoiceId = payload.id ?? null;
@@ -348,13 +368,14 @@ export function saveDraftInvoice(payload: InvoicePayload, user: UserProfile): In
  * 5. Generates and stores permanent PDF document in invoice_documents
  */
 export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile): Promise<InvoiceRecord> {
-  validatePayload(payload, true);
+  const lockedItems = enforceProductCatalogFields(Array.isArray(payload.items) ? payload.items : []);
+  validatePayload({ ...payload, items: lockedItems }, true);
 
   const settings = getBusinessSettings();
   const invoiceDate = (payload.invoice_date || '').trim() || getTodayIST();
   const buyerState = (payload.buyer_state || '').trim() || settings.state;
   const taxType = determineTaxType(settings.state, buyerState, payload.buyer_gstin, settings.gstin);
-  const calc = calculateInvoiceTotals(payload.items, taxType);
+  const calc = calculateInvoiceTotals(lockedItems, taxType);
 
   const manualRequested =
     payload.invoice_number !== undefined &&
