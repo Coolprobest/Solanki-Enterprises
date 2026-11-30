@@ -1,0 +1,6 @@
+{
+  "name": "Solanki Enterprises — Chemical Billing & GST System",
+  "description": "Cloud-based GST tax invoice billing, customer and product management, FEFO batch inventory tracking, purchase stock-in, and business reporting for Solanki Enterprises, Pune.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

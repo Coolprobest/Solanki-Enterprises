@@ -1,0 +1,730 @@
+import { db, writeAuditLog } from './db.ts';
+import { allocateStockFEFO, reverseInvoiceStockAllocations } from './inventory.ts';
+import { generateInvoicePdfBuffer } from './pdfGenerator.ts';
+import { calculateInvoiceTotals, determineTaxType, getTodayIST, round2 } from '../src/shared/gst.ts';
+import type {
+  BusinessSettings,
+  InvoiceItemInput,
+  InvoiceRecord,
+  UserProfile,
+} from '../src/shared/types.ts';
+
+export function getBusinessSettings(): BusinessSettings {
+  return db.prepare('SELECT * FROM business_settings WHERE id = 1').get() as BusinessSettings;
+}
+
+/**
+ * Computes the next automatic invoice number strictly from invoice_number_registry.
+ * Never reuses cancelled or deleted numbers. First number starts at starting_invoice_number (1).
+ */
+export function getNextAutomaticInvoiceNumber(): number {
+  const settings = getBusinessSettings();
+  const startNum = Math.max(1, Number(settings.starting_invoice_number) || 1);
+  const row = db
+    .prepare('SELECT MAX(invoice_number) as max_num FROM invoice_number_registry')
+    .get() as { max_num: number | null };
+  if (row.max_num == null) {
+    return startNum;
+  }
+  return Math.max(startNum, row.max_num + 1);
+}
+
+export function hydrateInvoice(invoiceId: number): InvoiceRecord | null {
+  const row = db.prepare(`
+    SELECT i.*,
+      CASE WHEN d.id IS NOT NULL THEN 1 ELSE 0 END as has_pdf
+    FROM invoices i
+    LEFT JOIN invoice_documents d ON d.invoice_id = i.id
+    WHERE i.id = ?
+  `).get(invoiceId) as any;
+
+  if (!row) return null;
+
+  const items = db
+    .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY serial_no ASC, id ASC')
+    .all(invoiceId) as any[];
+
+  let supplierSnapshot: BusinessSettings;
+  try {
+    supplierSnapshot = JSON.parse(row.supplier_snapshot_json);
+  } catch {
+    supplierSnapshot = getBusinessSettings();
+  }
+
+  return {
+    id: row.id,
+    invoice_number: row.invoice_number,
+    invoice_date: row.invoice_date,
+    status: row.status,
+    payment_status: row.payment_status,
+    amount_paid: row.amount_paid,
+    customer_id: row.customer_id,
+    buyer_name: row.buyer_name,
+    buyer_address: row.buyer_address,
+    buyer_city: row.buyer_city,
+    buyer_state: row.buyer_state,
+    buyer_pin: row.buyer_pin,
+    buyer_gstin: row.buyer_gstin,
+    buyer_pan: row.buyer_pan,
+    buyer_phone: row.buyer_phone,
+    order_no: row.order_no,
+    order_date: row.order_date,
+    delivery_challan_no: row.delivery_challan_no,
+    delivery_challan_date: row.delivery_challan_date,
+    supplier_snapshot: supplierSnapshot,
+    tax_type: row.tax_type,
+    total_taxable: row.total_taxable,
+    total_cgst: row.total_cgst,
+    total_sgst: row.total_sgst,
+    total_igst: row.total_igst,
+    total_gst: row.total_gst,
+    grand_total: row.grand_total,
+    amount_in_words: row.amount_in_words,
+    cgst_in_words: row.cgst_in_words,
+    sgst_in_words: row.sgst_in_words,
+    igst_in_words: row.igst_in_words,
+    notes: row.notes,
+    cancel_reason: row.cancel_reason,
+    cancelled_at: row.cancelled_at,
+    finalized_at: row.finalized_at,
+    created_by: row.created_by,
+    created_by_name: row.created_by_name,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    items,
+    has_pdf: Boolean(row.has_pdf),
+  };
+}
+
+export interface InvoicePayload {
+  id?: number | null;
+  invoice_number?: number | null;
+  invoice_date?: string;
+  customer_id?: number | null;
+  buyer_name: string;
+  buyer_address?: string;
+  buyer_city?: string;
+  buyer_state?: string;
+  buyer_pin?: string;
+  buyer_gstin?: string;
+  buyer_pan?: string;
+  buyer_phone?: string;
+  order_no?: string;
+  order_date?: string;
+  delivery_challan_no?: string;
+  delivery_challan_date?: string;
+  notes?: string;
+  items: InvoiceItemInput[];
+}
+
+function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
+  if (!payload.buyer_name || !payload.buyer_name.trim()) {
+    const err: any = new Error('Customer / Buyer name is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Array.isArray(payload.items) || payload.items.length === 0) {
+    const err: any = new Error('At least one product line item is required.');
+    err.statusCode = 400;
+    throw err;
+  }
+  for (let i = 0; i < payload.items.length; i++) {
+    const item = payload.items[i];
+    if (!item.product_name || !item.product_name.trim()) {
+      const err: any = new Error(`Line item #${i + 1}: Product name is required.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (isFinalizing && (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Quantity must be greater than 0.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Number.isFinite(Number(item.rate)) || Number(item.rate) < 0) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Rate cannot be negative.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+}
+
+/**
+ * Saves or updates a DRAFT invoice. Does NOT allocate stock and does NOT reserve a permanent invoice number.
+ */
+export function saveDraftInvoice(payload: InvoicePayload, user: UserProfile): InvoiceRecord {
+  validatePayload(payload, false);
+
+  const settings = getBusinessSettings();
+  const invoiceDate = (payload.invoice_date || '').trim() || getTodayIST();
+  const buyerState = (payload.buyer_state || '').trim() || settings.state;
+  const taxType = determineTaxType(settings.state, buyerState, payload.buyer_gstin, settings.gstin);
+  const calc = calculateInvoiceTotals(payload.items, taxType);
+
+  const tx = db.transaction((): number => {
+    let invoiceId = payload.id ?? null;
+
+    if (invoiceId) {
+      const existing = db.prepare('SELECT id, status, created_by FROM invoices WHERE id = ?').get(invoiceId) as any;
+      if (!existing) {
+        const err: any = new Error('Draft invoice not found.');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (existing.status !== 'DRAFT') {
+        const err: any = new Error('Finalized or cancelled invoices cannot be edited directly.');
+        err.statusCode = 409;
+        throw err;
+      }
+      if (user.role !== 'ADMIN' && existing.created_by !== user.id) {
+        const err: any = new Error('You cannot overwrite another employee’s draft invoice.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      db.prepare(`
+        UPDATE invoices SET
+          invoice_date = ?,
+          customer_id = ?,
+          buyer_name = ?,
+          buyer_address = ?,
+          buyer_city = ?,
+          buyer_state = ?,
+          buyer_pin = ?,
+          buyer_gstin = ?,
+          buyer_pan = ?,
+          buyer_phone = ?,
+          order_no = ?,
+          order_date = ?,
+          delivery_challan_no = ?,
+          delivery_challan_date = ?,
+          supplier_snapshot_json = ?,
+          tax_type = ?,
+          total_taxable = ?,
+          total_cgst = ?,
+          total_sgst = ?,
+          total_igst = ?,
+          total_gst = ?,
+          grand_total = ?,
+          amount_in_words = ?,
+          cgst_in_words = ?,
+          sgst_in_words = ?,
+          igst_in_words = ?,
+          notes = ?,
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        invoiceDate,
+        payload.customer_id ?? null,
+        payload.buyer_name.trim(),
+        (payload.buyer_address || '').trim(),
+        (payload.buyer_city || '').trim(),
+        buyerState,
+        (payload.buyer_pin || '').trim(),
+        (payload.buyer_gstin || '').trim().toUpperCase(),
+        (payload.buyer_pan || '').trim().toUpperCase(),
+        (payload.buyer_phone || '').trim(),
+        (payload.order_no || '').trim(),
+        (payload.order_date || '').trim(),
+        (payload.delivery_challan_no || '').trim(),
+        (payload.delivery_challan_date || '').trim(),
+        JSON.stringify(settings),
+        taxType,
+        calc.total_taxable,
+        calc.total_cgst,
+        calc.total_sgst,
+        calc.total_igst,
+        calc.total_gst,
+        calc.grand_total,
+        calc.amount_in_words,
+        calc.cgst_in_words,
+        calc.sgst_in_words,
+        calc.igst_in_words,
+        (payload.notes || '').trim(),
+        invoiceId
+      );
+
+      db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+    } else {
+      const res = db.prepare(`
+        INSERT INTO invoices (
+          invoice_number, invoice_date, status, payment_status, amount_paid,
+          customer_id, buyer_name, buyer_address, buyer_city, buyer_state, buyer_pin,
+          buyer_gstin, buyer_pan, buyer_phone,
+          order_no, order_date, delivery_challan_no, delivery_challan_date,
+          supplier_snapshot_json, tax_type,
+          total_taxable, total_cgst, total_sgst, total_igst, total_gst, grand_total,
+          amount_in_words, cgst_in_words, sgst_in_words, igst_in_words,
+          notes, created_by, created_by_name
+        ) VALUES (
+          NULL, ?, 'DRAFT', 'UNPAID', 0,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?
+        )
+      `).run(
+        invoiceDate,
+        payload.customer_id ?? null,
+        payload.buyer_name.trim(),
+        (payload.buyer_address || '').trim(),
+        (payload.buyer_city || '').trim(),
+        buyerState,
+        (payload.buyer_pin || '').trim(),
+        (payload.buyer_gstin || '').trim().toUpperCase(),
+        (payload.buyer_pan || '').trim().toUpperCase(),
+        (payload.buyer_phone || '').trim(),
+        (payload.order_no || '').trim(),
+        (payload.order_date || '').trim(),
+        (payload.delivery_challan_no || '').trim(),
+        (payload.delivery_challan_date || '').trim(),
+        JSON.stringify(settings),
+        taxType,
+        calc.total_taxable,
+        calc.total_cgst,
+        calc.total_sgst,
+        calc.total_igst,
+        calc.total_gst,
+        calc.grand_total,
+        calc.amount_in_words,
+        calc.cgst_in_words,
+        calc.sgst_in_words,
+        calc.igst_in_words,
+        (payload.notes || '').trim(),
+        user.id,
+        user.name
+      );
+      invoiceId = Number(res.lastInsertRowid);
+    }
+
+    const insertItem = db.prepare(`
+      INSERT INTO invoice_items (
+        invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
+        quantity, rate, discount_type, discount_value, discount_per_unit,
+        discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
+        igst_amount, unit, final_amount
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const item of calc.items) {
+      insertItem.run(
+        invoiceId,
+        item.serial_no,
+        item.product_id,
+        item.product_name,
+        item.hsn_code,
+        item.gst_rate,
+        item.quantity,
+        item.rate,
+        item.discount_type,
+        item.discount_value,
+        item.discount_per_unit,
+        item.discounted_rate,
+        item.taxable_amount,
+        item.gst_amount,
+        item.cgst_amount,
+        item.sgst_amount,
+        item.igst_amount,
+        item.unit,
+        item.final_amount
+      );
+    }
+
+    return invoiceId;
+  });
+
+  const savedId = tx();
+  return hydrateInvoice(savedId)!;
+}
+
+/**
+ * Atomically finalizes an invoice:
+ * 1. Allocates permanent invoice number (transactional, unique, monotonic)
+ * 2. Recomputes all GST figures server-side
+ * 3. Deducts stock via FEFO (rejects insufficient or expired-only stock)
+ * 4. Freezes snapshot and registers permanent number
+ * 5. Generates and stores permanent PDF document in invoice_documents
+ */
+export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile): Promise<InvoiceRecord> {
+  validatePayload(payload, true);
+
+  const settings = getBusinessSettings();
+  const invoiceDate = (payload.invoice_date || '').trim() || getTodayIST();
+  const buyerState = (payload.buyer_state || '').trim() || settings.state;
+  const taxType = determineTaxType(settings.state, buyerState, payload.buyer_gstin, settings.gstin);
+  const calc = calculateInvoiceTotals(payload.items, taxType);
+
+  const manualRequested =
+    payload.invoice_number !== undefined &&
+    payload.invoice_number !== null &&
+    String(payload.invoice_number).trim() !== '';
+
+  const tx = db.transaction((): number => {
+    const nextAutoNum = getNextAutomaticInvoiceNumber();
+    let targetInvoiceNumber = nextAutoNum;
+
+    if (manualRequested) {
+      const parsedNum = Number(payload.invoice_number);
+      if (!Number.isInteger(parsedNum) || parsedNum < 1) {
+        const err: any = new Error('Invoice number must be a positive whole number.');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (parsedNum !== nextAutoNum && user.role !== 'ADMIN' && !user.permissions.canEditInvoiceNumber) {
+        const err: any = new Error('You do not have permission to assign a manual invoice number.');
+        err.statusCode = 403;
+        throw err;
+      }
+      targetInvoiceNumber = parsedNum;
+    }
+
+    // Check permanent registry (prevents duplicate or reusing cancelled/deleted numbers)
+    const regExists = db
+      .prepare('SELECT invoice_number, status FROM invoice_number_registry WHERE invoice_number = ?')
+      .get(targetInvoiceNumber) as { invoice_number: number; status: string } | undefined;
+
+    if (regExists) {
+      const err: any = new Error(
+        `Invoice number ${targetInvoiceNumber} has already been ${regExists.status.toLowerCase()} and cannot be reused.`
+      );
+      err.statusCode = 409;
+      err.code = 'DUPLICATE_INVOICE_NUMBER';
+      throw err;
+    }
+
+    let invoiceId = payload.id ?? null;
+
+    if (invoiceId) {
+      const existing = db.prepare('SELECT id, status, created_by FROM invoices WHERE id = ?').get(invoiceId) as any;
+      if (!existing) {
+        const err: any = new Error('Invoice not found.');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (existing.status !== 'DRAFT') {
+        const err: any = new Error('This invoice is already finalized or cancelled.');
+        err.statusCode = 409;
+        throw err;
+      }
+      if (user.role !== 'ADMIN' && existing.created_by !== user.id) {
+        const err: any = new Error('You cannot finalize another employee’s draft invoice.');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      db.prepare(`
+        UPDATE invoices SET
+          invoice_number = ?,
+          invoice_date = ?,
+          status = 'FINALIZED',
+          customer_id = ?,
+          buyer_name = ?,
+          buyer_address = ?,
+          buyer_city = ?,
+          buyer_state = ?,
+          buyer_pin = ?,
+          buyer_gstin = ?,
+          buyer_pan = ?,
+          buyer_phone = ?,
+          order_no = ?,
+          order_date = ?,
+          delivery_challan_no = ?,
+          delivery_challan_date = ?,
+          supplier_snapshot_json = ?,
+          tax_type = ?,
+          total_taxable = ?,
+          total_cgst = ?,
+          total_sgst = ?,
+          total_igst = ?,
+          total_gst = ?,
+          grand_total = ?,
+          amount_in_words = ?,
+          cgst_in_words = ?,
+          sgst_in_words = ?,
+          igst_in_words = ?,
+          notes = ?,
+          finalized_at = datetime('now'),
+          updated_at = datetime('now')
+        WHERE id = ?
+      `).run(
+        targetInvoiceNumber,
+        invoiceDate,
+        payload.customer_id ?? null,
+        payload.buyer_name.trim(),
+        (payload.buyer_address || '').trim(),
+        (payload.buyer_city || '').trim(),
+        buyerState,
+        (payload.buyer_pin || '').trim(),
+        (payload.buyer_gstin || '').trim().toUpperCase(),
+        (payload.buyer_pan || '').trim().toUpperCase(),
+        (payload.buyer_phone || '').trim(),
+        (payload.order_no || '').trim(),
+        (payload.order_date || '').trim(),
+        (payload.delivery_challan_no || '').trim(),
+        (payload.delivery_challan_date || '').trim(),
+        JSON.stringify(settings),
+        taxType,
+        calc.total_taxable,
+        calc.total_cgst,
+        calc.total_sgst,
+        calc.total_igst,
+        calc.total_gst,
+        calc.grand_total,
+        calc.amount_in_words,
+        calc.cgst_in_words,
+        calc.sgst_in_words,
+        calc.igst_in_words,
+        (payload.notes || '').trim(),
+        invoiceId
+      );
+
+      db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+    } else {
+      const res = db.prepare(`
+        INSERT INTO invoices (
+          invoice_number, invoice_date, status, payment_status, amount_paid,
+          customer_id, buyer_name, buyer_address, buyer_city, buyer_state, buyer_pin,
+          buyer_gstin, buyer_pan, buyer_phone,
+          order_no, order_date, delivery_challan_no, delivery_challan_date,
+          supplier_snapshot_json, tax_type,
+          total_taxable, total_cgst, total_sgst, total_igst, total_gst, grand_total,
+          amount_in_words, cgst_in_words, sgst_in_words, igst_in_words,
+          notes, finalized_at, created_by, created_by_name
+        ) VALUES (
+          ?, ?, 'FINALIZED', 'UNPAID', 0,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, datetime('now'), ?, ?
+        )
+      `).run(
+        targetInvoiceNumber,
+        invoiceDate,
+        payload.customer_id ?? null,
+        payload.buyer_name.trim(),
+        (payload.buyer_address || '').trim(),
+        (payload.buyer_city || '').trim(),
+        buyerState,
+        (payload.buyer_pin || '').trim(),
+        (payload.buyer_gstin || '').trim().toUpperCase(),
+        (payload.buyer_pan || '').trim().toUpperCase(),
+        (payload.buyer_phone || '').trim(),
+        (payload.order_no || '').trim(),
+        (payload.order_date || '').trim(),
+        (payload.delivery_challan_no || '').trim(),
+        (payload.delivery_challan_date || '').trim(),
+        JSON.stringify(settings),
+        taxType,
+        calc.total_taxable,
+        calc.total_cgst,
+        calc.total_sgst,
+        calc.total_igst,
+        calc.total_gst,
+        calc.grand_total,
+        calc.amount_in_words,
+        calc.cgst_in_words,
+        calc.sgst_in_words,
+        calc.igst_in_words,
+        (payload.notes || '').trim(),
+        user.id,
+        user.name
+      );
+      invoiceId = Number(res.lastInsertRowid);
+    }
+
+    // Lock the invoice number permanently in registry
+    db.prepare(`
+      INSERT INTO invoice_number_registry (invoice_number, invoice_id, status, issued_by)
+      VALUES (?, ?, 'ISSUED', ?)
+    `).run(targetInvoiceNumber, invoiceId, user.id);
+
+    const insertItem = db.prepare(`
+      INSERT INTO invoice_items (
+        invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
+        quantity, rate, discount_type, discount_value, discount_per_unit,
+        discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
+        igst_amount, unit, final_amount
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const item of calc.items) {
+      const itemRes = insertItem.run(
+        invoiceId,
+        item.serial_no,
+        item.product_id,
+        item.product_name,
+        item.hsn_code,
+        item.gst_rate,
+        item.quantity,
+        item.rate,
+        item.discount_type,
+        item.discount_value,
+        item.discount_per_unit,
+        item.discounted_rate,
+        item.taxable_amount,
+        item.gst_amount,
+        item.cgst_amount,
+        item.sgst_amount,
+        item.igst_amount,
+        item.unit,
+        item.final_amount
+      );
+
+      const invoiceItemId = Number(itemRes.lastInsertRowid);
+
+      // Allocate stock via FEFO if linked to a product in the master
+      if (item.product_id) {
+        allocateStockFEFO({
+          invoiceId,
+          invoiceItemId,
+          productId: item.product_id,
+          productName: item.product_name,
+          quantityNeeded: item.quantity,
+          invoiceDate,
+          userId: user.id,
+          userName: user.name,
+        });
+      }
+    }
+
+    writeAuditLog(user.id, user.name, 'INVOICE_FINALIZED', 'invoice', invoiceId, {
+      invoice_number: targetInvoiceNumber,
+      buyer_name: payload.buyer_name.trim(),
+      grand_total: calc.grand_total,
+    });
+
+    return invoiceId;
+  });
+
+  const finalizedId = tx();
+  const hydrated = hydrateInvoice(finalizedId)!;
+
+  // Generate and store permanent A4 PDF in invoice_documents
+  const pdfBuffer = await generateInvoicePdfBuffer(hydrated);
+  const filename = `Solanki_Tax_Invoice_${hydrated.invoice_number}.pdf`;
+  db.prepare(`
+    INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+    VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+    ON CONFLICT(invoice_id) DO UPDATE SET
+      filename = excluded.filename,
+      pdf_data = excluded.pdf_data,
+      generated_at = datetime('now')
+  `).run(finalizedId, filename, pdfBuffer);
+
+  return hydrateInvoice(finalizedId)!;
+}
+
+export async function cancelInvoice(
+  invoiceId: number,
+  reason: string,
+  user: UserProfile
+): Promise<InvoiceRecord> {
+  if (!reason || reason.trim().length < 3) {
+    const err: any = new Error('Please provide a reason for cancelling this invoice.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const tx = db.transaction(() => {
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
+    if (!inv) {
+      const err: any = new Error('Invoice not found.');
+      err.statusCode = 404;
+      throw err;
+    }
+    if (inv.status !== 'FINALIZED') {
+      const err: any = new Error('Only finalized invoices can be cancelled.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    // Reverse stock allocations atomically
+    reverseInvoiceStockAllocations({
+      invoiceId,
+      invoiceNumber: inv.invoice_number,
+      reason: reason.trim(),
+      userId: user.id,
+      userName: user.name,
+    });
+
+    // Update invoice status & preserve number permanently in registry as CANCELLED
+    db.prepare(`
+      UPDATE invoices
+      SET status = 'CANCELLED',
+          cancel_reason = ?,
+          cancelled_at = datetime('now'),
+          cancelled_by = ?,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(reason.trim(), user.id, invoiceId);
+
+    db.prepare(`
+      UPDATE invoice_number_registry
+      SET status = 'CANCELLED'
+      WHERE invoice_number = ?
+    `).run(inv.invoice_number);
+
+    writeAuditLog(user.id, user.name, 'INVOICE_CANCELLED', 'invoice', invoiceId, {
+      invoice_number: inv.invoice_number,
+      reason: reason.trim(),
+    });
+  });
+
+  tx();
+  const updated = hydrateInvoice(invoiceId)!;
+
+  // Regenerate stored PDF with CANCELLED watermark so stored document stays accurate
+  const pdfBuffer = await generateInvoicePdfBuffer(updated);
+  const filename = `Solanki_Tax_Invoice_${updated.invoice_number}_CANCELLED.pdf`;
+  db.prepare(`
+    INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+    VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+    ON CONFLICT(invoice_id) DO UPDATE SET
+      filename = excluded.filename,
+      pdf_data = excluded.pdf_data,
+      generated_at = datetime('now')
+  `).run(invoiceId, filename, pdfBuffer);
+
+  return hydrateInvoice(invoiceId)!;
+}
+
+export function updateInvoicePayment(
+  invoiceId: number,
+  amountPaid: number,
+  user: UserProfile
+): InvoiceRecord {
+  const inv = db.prepare('SELECT id, status, grand_total, invoice_number FROM invoices WHERE id = ?').get(invoiceId) as any;
+  if (!inv) {
+    const err: any = new Error('Invoice not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (inv.status !== 'FINALIZED') {
+    const err: any = new Error('Payments can only be recorded on finalized invoices.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanPaid = round2(Math.max(0, Math.min(inv.grand_total, Number(amountPaid) || 0)));
+  const paymentStatus =
+    cleanPaid <= 0 ? 'UNPAID' : cleanPaid + 0.005 >= inv.grand_total ? 'PAID' : 'PARTIAL';
+
+  db.prepare(`
+    UPDATE invoices
+    SET amount_paid = ?, payment_status = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(cleanPaid, paymentStatus, invoiceId);
+
+  writeAuditLog(user.id, user.name, 'PAYMENT_UPDATED', 'invoice', invoiceId, {
+    invoice_number: inv.invoice_number,
+    amount_paid: cleanPaid,
+    payment_status: paymentStatus,
+  });
+
+  return hydrateInvoice(invoiceId)!;
+}
