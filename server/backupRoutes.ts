@@ -20,9 +20,32 @@ async function createBackup(prefix = 'solanki-backup'): Promise<string> {
   return destination;
 }
 
+const BACKUP_RETENTION_COUNT = 10;
+
+function pruneBackups(prefix: string): void {
+  try {
+    if (!fs.existsSync(backupDir)) return;
+    const backups = fs.readdirSync(backupDir)
+      .filter((name) => name.startsWith(`${prefix}-`) && name.endsWith('.db'))
+      .map((name) => {
+        const filePath = path.join(backupDir, name);
+        return { filePath, modifiedAt: fs.statSync(filePath).mtimeMs, name };
+      })
+      .sort((a, b) => b.modifiedAt - a.modifiedAt || b.name.localeCompare(a.name));
+
+    for (const backup of backups.slice(BACKUP_RETENTION_COUNT)) {
+      fs.rmSync(backup.filePath, { force: true });
+    }
+  } catch (err) {
+    // Retention cleanup must never turn a successful backup or restore into a failure.
+    console.error(`[Backup] Could not prune ${prefix} backups:`, err);
+  }
+}
+
 backupRouter.get('/backup/download', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const filePath = await createBackup();
+    pruneBackups('solanki-backup');
     res.download(filePath, path.basename(filePath), (err) => {
       if (err && !res.headersSent) res.status(500).json({ error: 'Could not download the database backup.' });
     });
@@ -95,6 +118,8 @@ backupRouter.post(
         if (fs.existsSync(replacementPath)) fs.rmSync(replacementPath, { force: true });
       }
       fs.rmSync(stagedPath, { force: true });
+      // Only prune safety backups after the replacement database has been installed.
+      pruneBackups('before-restore');
       res.json({
         success: true,
         message: 'Backup validated and restored. Restart the billing application to reopen the restored database.',
