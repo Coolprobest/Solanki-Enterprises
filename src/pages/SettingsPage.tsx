@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
+import { BackupPanel } from '../components/BackupPanel.tsx';
 import { apiRequest } from '../lib/api.ts';
 import { INDIAN_STATES } from '../shared/gst.ts';
 import type { BusinessSettings, UserProfile } from '../shared/types.ts';
@@ -380,6 +381,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </div>
 
+      {isAdmin && <BackupPanel notify={notify} />}
     </div>
   );
 };
