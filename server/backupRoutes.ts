@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, raw } from 'express';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
@@ -36,6 +36,7 @@ backupRouter.post(
   '/backup/restore',
   requireAuth,
   requireAdmin,
+  raw({ type: 'application/octet-stream', limit: MAX_BACKUP_BYTES }),
   (req, res, next) => {
     if (!req.is('application/octet-stream')) {
       res.status(415).json({ error: 'Upload a .db backup file.' });
