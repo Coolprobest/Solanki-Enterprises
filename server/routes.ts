@@ -128,7 +128,7 @@ apiRouter.post('/auth/login', (req, res) => {
     }
 
     const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
-    if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+    if (!userRow || userRow.role !== 'ADMIN' || !verifyPassword(password, userRow.password_hash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
@@ -1680,14 +1680,11 @@ apiRouter.get('/settings', requireAuth, (req: AuthRequest, res) => {
   try {
     const settings = getBusinessSettings();
     const isAdmin = req.user!.role === 'ADMIN';
-    const users = isAdmin
-      ? (db.prepare('SELECT * FROM users ORDER BY role ASC, name COLLATE NOCASE ASC').all() as any[]).map(mapUserRow)
-      : [];
     const auditLogs = isAdmin
       ? db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100').all()
       : [];
 
-    res.json({ settings, users, auditLogs });
+    res.json({ settings, auditLogs });
   } catch (err) {
     handleError(res, err, 'Failed to load settings.');
   }
