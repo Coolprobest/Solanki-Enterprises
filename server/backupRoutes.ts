@@ -82,8 +82,18 @@ backupRouter.post(
       // Create a verified safety copy before touching the live database.
       db.pragma('wal_checkpoint(TRUNCATE)');
       const safetyBackup = await createBackup('before-restore');
+      const replacementPath = `${dbPath}.restore-tmp`;
+      fs.copyFileSync(stagedPath, replacementPath);
       db.close();
-      fs.copyFileSync(stagedPath, dbPath);
+      try {
+        fs.copyFileSync(replacementPath, dbPath);
+      } catch (replaceError) {
+        // Best-effort rollback from the verified pre-restore backup if replacement fails.
+        fs.copyFileSync(safetyBackup, dbPath);
+        throw replaceError;
+      } finally {
+        if (fs.existsSync(replacementPath)) fs.rmSync(replacementPath, { force: true });
+      }
       fs.rmSync(stagedPath, { force: true });
       res.json({
         success: true,
@@ -103,7 +113,3 @@ backupRouter.post(
   }
 );
 
-// Apply a strict raw-body parser only to the restore endpoint.
-backupRouter.use('/backup/restore', (req, _res, next) => {
-  next();
-});
