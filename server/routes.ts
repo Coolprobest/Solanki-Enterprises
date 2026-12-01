@@ -31,7 +31,7 @@ import {
   updateInvoicePayment,
 } from './invoiceService.ts';
 import { generateInvoicePdfBuffer } from './pdfGenerator.ts';
-import { getFinancialYearRange, getTodayIST, round2 } from '../src/shared/gst.ts';
+import { getFinancialYearRange, getTodayIST, round2, roundQuantity } from '../src/shared/gst.ts';
 
 export const apiRouter = Router();
 
@@ -831,7 +831,7 @@ apiRouter.post('/products', requireAuth, requirePermission('canManageProducts'),
     const sellingPrice = round2(Number(b.selling_price ?? 0));
     const purchasePrice = round2(Number(b.purchase_price ?? 0));
     const minThreshold = round2(Number(b.min_stock_threshold ?? 5));
-    const openingStock = round2(Number(b.opening_stock ?? 0));
+    const openingStock = roundQuantity(Number(b.opening_stock ?? 0));
 
     if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 28) {
       res.status(400).json({ error: 'GST percentage must be between 0 and 28.' });
@@ -1202,7 +1202,7 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           e.statusCode = 400;
           throw e;
         }
-        const qty = round2(rawQty);
+        const qty = roundQuantity(rawQty);
         const rate = round2(rawRate);
 
         const lineTaxable = round2(qty * rate);
