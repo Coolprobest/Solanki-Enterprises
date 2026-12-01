@@ -3,13 +3,19 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { initializeDatabase } from './server/db.ts';
+import { db, initializeDatabase } from './server/db.ts';
 import { ensureEnvAdminIfConfigured } from './server/auth.ts';
 import { apiRouter } from './server/routes.ts';
 import { backupRouter } from './server/backupRoutes.ts';
 
 async function startServer() {
   initializeDatabase();
+  console.log('[Database] SQLite settings:', {
+    journalMode: db.pragma('journal_mode', { simple: true }),
+    synchronous: db.pragma('synchronous', { simple: true }),
+    foreignKeys: db.pragma('foreign_keys', { simple: true }),
+    busyTimeout: db.pragma('busy_timeout', { simple: true }),
+  });
   ensureEnvAdminIfConfigured();
 
   const app = express();
