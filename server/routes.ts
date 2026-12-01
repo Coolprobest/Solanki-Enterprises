@@ -397,8 +397,7 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthRequest, res) => {
 // CUSTOMERS
 // ============================================================================
 
-apiRouter.get('/customers', requireAuth, (req, res) => {
-  try {
+apiRouter.get('/customers', requireAuth, (req, res) => {  try {
     const search = String(req.query.search || '').trim();
     const includeInactive = req.query.includeInactive === 'true';
 
@@ -797,8 +796,7 @@ apiRouter.get('/products/:id', requireAuth, (req, res) => {
 
     const movements = db.prepare(`
       SELECT m.*, b.batch_number
-      FROM stock_movements m
-      LEFT JOIN inventory_batches b ON b.id = m.batch_id
+      FROM stock_movements m      LEFT JOIN inventory_batches b ON b.id = m.batch_id
       WHERE m.product_id = ?
       ORDER BY m.id DESC
       LIMIT 40
@@ -1039,6 +1037,7 @@ apiRouter.post('/products/import', requireAuth, requirePermission('canManageProd
       const gst = Number(r.gst_rate ?? r['GST %'] ?? r.GST ?? 18);
       const selling = Number(r.selling_price ?? r['Selling Price'] ?? 0);
       const purchase = Number(r.purchase_price ?? r['Purchase Price'] ?? 0);
+      const minStockThreshold = Number(r.min_stock_threshold ?? r['Min Stock'] ?? 5);
       const openingStock = Number(r.opening_stock ?? r['Opening Stock'] ?? 0);
 
       if (!name) {
@@ -1057,6 +1056,14 @@ apiRouter.post('/products/import', requireAuth, requirePermission('canManageProd
         errors.push({ row: rowNum, message: `Invalid selling price for "${name}".` });
         return;
       }
+      if (!Number.isFinite(purchase) || purchase < 0) {
+        errors.push({ row: rowNum, message: `Invalid purchase price for "${name}".` });
+        return;
+      }
+      if (!Number.isFinite(minStockThreshold) || minStockThreshold < 0) {
+        errors.push({ row: rowNum, message: `Invalid minimum stock threshold for "${name}".` });
+        return;
+      }
       if (!Number.isFinite(openingStock) || openingStock < 0) {
         errors.push({ row: rowNum, message: `Opening stock cannot be negative for "${name}".` });
         return;
@@ -1071,8 +1078,8 @@ apiRouter.post('/products/import', requireAuth, requirePermission('canManageProd
         gst_rate: gst,
         unit: String(r.unit || r.Unit || 'Lit').trim() || 'Lit',
         selling_price: round2(selling),
-        purchase_price: round2(Number.isFinite(purchase) && purchase >= 0 ? purchase : 0),
-        min_stock_threshold: round2(Number(r.min_stock_threshold ?? r['Min Stock'] ?? 5) || 5),
+        purchase_price: round2(purchase),
+        min_stock_threshold: round2(minStockThreshold),
         opening_stock: round2(openingStock),
         batch_number: String(r.batch_number || r['Batch Number'] || 'OPENING').trim(),
         expiry_date: String(r.expiry_date || r['Expiry Date'] || '').trim() || null,
@@ -1197,8 +1204,7 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
     const dup = db
       .prepare(
         'SELECT id FROM purchases WHERE LOWER(supplier_name) = LOWER(?) AND LOWER(supplier_invoice_number) = LOWER(?)'
-      )
-      .get(supplierName, supplierInvoiceNumber);
+      )      .get(supplierName, supplierInvoiceNumber);
 
     if (dup) {
       res.status(409).json({
@@ -1597,8 +1603,7 @@ apiRouter.get('/reports', requireAuth, requirePermission('canViewReports'), (req
     const monthlySales = db.prepare(`
       SELECT substr(invoice_date, 1, 7) as month,
              COUNT(*) as invoice_count,
-             ROUND(SUM(total_taxable), 2) as taxable,
-             ROUND(SUM(total_cgst), 2) as cgst,
+             ROUND(SUM(total_taxable), 2) as taxable,             ROUND(SUM(total_cgst), 2) as cgst,
              ROUND(SUM(total_sgst), 2) as sgst,
              ROUND(SUM(total_igst), 2) as igst,
              ROUND(SUM(total_gst), 2) as total_gst,
