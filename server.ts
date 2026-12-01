@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { initializeDatabase } from './server/db.ts';
 import { ensureEnvAdminIfConfigured } from './server/auth.ts';
 import { apiRouter } from './server/routes.ts';
+import { backupRouter } from './server/backupRoutes.ts';
 
 async function startServer() {
   initializeDatabase();
@@ -24,6 +25,7 @@ async function startServer() {
 
   // Main REST API
   app.use('/api', apiRouter);
+  app.use('/api', backupRouter);
 
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
