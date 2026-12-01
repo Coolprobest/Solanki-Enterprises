@@ -13,16 +13,6 @@ export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
   canViewReports: true,
 };
 
-export const DEFAULT_EMPLOYEE_PERMISSIONS: UserPermissions = {
-  canManageCustomers: true,
-  canManageProducts: false,
-  canRecordPurchases: true,
-  canCancelInvoices: false,
-  canEditInvoiceNumber: false,
-  canAdjustStock: false,
-  canViewReports: true,
-};
-
 export interface AuthRequest extends Request {
   user?: UserProfile;
   tokenHash?: string;
@@ -50,19 +40,11 @@ export function hashToken(token: string): string {
 
 export function parsePermissions(role: UserRole, jsonStr: string | null): UserPermissions {
   if (role === 'ADMIN') return { ...DEFAULT_ADMIN_PERMISSIONS };
-  try {
-    const parsed = jsonStr ? JSON.parse(jsonStr) : {};
-    return {
-      ...DEFAULT_EMPLOYEE_PERMISSIONS,
-      ...parsed,
-    };
-  } catch {
-    return { ...DEFAULT_EMPLOYEE_PERMISSIONS };
-  }
+  return { ...DEFAULT_ADMIN_PERMISSIONS };
 }
 
 export function mapUserRow(row: any): UserProfile {
-  const role: UserRole = row.role === 'ADMIN' ? 'ADMIN' : 'EMPLOYEE';
+  const role: UserRole = 'ADMIN';
   return {
     id: row.id,
     name: row.name,
@@ -90,7 +72,7 @@ export function ensureEnvAdminIfConfigured(): void {
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   if (!envEmail || !envPass) return;
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(envEmail);
+  const existing = db.prepare('SELECT id FROM users LIMIT 1').get();
   if (!existing) {
     const res = db.prepare(`
       INSERT INTO users (name, email, password_hash, role, permissions_json, is_active)
@@ -101,7 +83,7 @@ export function ensureEnvAdminIfConfigured(): void {
 }
 
 export function hasAnyAdmin(): boolean {
-  const row = db.prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'ADMIN' AND is_active = 1").get() as { cnt: number };
+  const row = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number };
   return row.cnt > 0;
 }
 
