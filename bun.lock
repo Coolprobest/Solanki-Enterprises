@@ -22,6 +22,7 @@
         "recharts": "^3.11.3",
         "vite": "^8.3.0",
         "write-excel-file": "^4.1.1",
+        "tsx": "^4.21.0",
         "xlsx": "^0.18.5",
       },
       "devDependencies": {
@@ -32,7 +33,6 @@
         "autoprefixer": "^10.4.21",
         "esbuild": "^0.25.0",
         "tailwindcss": "^4.3.3",
-        "tsx": "^4.21.0",
         "typescript": "^7.0.2",
       },
     },
