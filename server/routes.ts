@@ -127,8 +127,40 @@ apiRouter.post('/auth/login', (req, res) => {
       return;
     }
 
+    const ipAddress = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const windowMs = 15 * 60 * 1000;
+    const lockoutMs = 15 * 60 * 1000;
+    const maxAttempts = 5;
+    const attempt = db.prepare(
+      'SELECT failure_count, window_started_at, locked_until FROM login_attempts WHERE email = ? AND ip_address = ?'
+    ).get(email, ipAddress) as { failure_count: number; window_started_at: string; locked_until: string | null } | undefined;
+
+    if (attempt?.locked_until && new Date(attempt.locked_until).getTime() > now) {
+      res.status(429).json({ error: 'Too many failed login attempts. Please try again in 15 minutes.' });
+      return;
+    }
+
+    const windowExpired = !attempt || now - new Date(attempt.window_started_at).getTime() >= windowMs;
+    const failureCount = windowExpired ? 0 : attempt.failure_count;
+
     const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
     if (!userRow || userRow.role !== 'ADMIN' || !verifyPassword(password, userRow.password_hash)) {
+      const nextCount = failureCount + 1;
+      const lockedUntil = nextCount >= maxAttempts ? new Date(now + lockoutMs).toISOString() : null;
+      db.prepare(`
+        INSERT INTO login_attempts (email, ip_address, failure_count, window_started_at, locked_until)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(email, ip_address) DO UPDATE SET
+          failure_count = excluded.failure_count,
+          window_started_at = excluded.window_started_at,
+          locked_until = excluded.locked_until
+      `).run(email, ipAddress, nextCount, windowExpired ? nowIso : attempt!.window_started_at, lockedUntil);
+      if (lockedUntil) {
+        res.status(429).json({ error: 'Too many failed login attempts. Please try again in 15 minutes.' });
+        return;
+      }
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
@@ -137,6 +169,7 @@ apiRouter.post('/auth/login', (req, res) => {
       return;
     }
 
+    db.prepare('DELETE FROM login_attempts WHERE email = ? AND ip_address = ?').run(email, ipAddress);
     const session = createSession(userRow.id);
     writeAuditLog(userRow.id, userRow.name, 'LOGIN', 'user', userRow.id);
 
