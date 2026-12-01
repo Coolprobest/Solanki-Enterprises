@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 const defaultDbDir = path.resolve(process.cwd(), 'data');
-const dbPath = process.env.DB_PATH
+export const dbPath = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
   : path.join(defaultDbDir, 'solanki_billing.db');
 
