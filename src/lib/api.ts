@@ -1,7 +1,18 @@
 import { readSheet } from 'read-excel-file/browser';
 import writeXlsxFile from 'write-excel-file/browser';
-import { auth } from '../firebase.ts';
-import { dispatchFirestoreApi, getInvoiceForPdf, ServiceError } from './firestoreService.ts';
+const AUTH_TOKEN_KEY = 'solanki-enterprises-auth-token';
+
+export function getStoredAuthToken(): string | null {
+  return localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
+export function storeAuthToken(token: string): void {
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+}
+
+export function clearStoredAuthToken(): void {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+}
 
 export class ApiError extends Error {
   status: number;
@@ -18,62 +29,50 @@ export class ApiError extends Error {
 
 export async function apiRequest<T = any>(
   path: string,
-  options: {
-    method?: string;
-    body?: any;
-    headers?: Record<string, string>;
-  } = {}
+  options: { method?: string; body?: any; headers?: Record<string, string> } = {}
 ): Promise<T> {
+  const headers: Record<string, string> = { ...options.headers };
+  if (options.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const token = getStoredAuthToken();
+  if (token && !headers.Authorization) headers.Authorization = `Bearer ${token}`;
+
+  let response: Response;
   try {
-    return await dispatchFirestoreApi<T>(path, options.method || 'GET', options.body);
-  } catch (err: any) {
-    if (err instanceof ServiceError) {
-      throw new ApiError(err.message, err.status, err.code, err.details);
-    }
-    if (err instanceof ApiError) {
-      throw err;
-    }
-    throw new ApiError(err?.message || 'Request failed.', 500);
+    response = await fetch(`/api${path.startsWith('/') ? path : `/${path}`}`, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  } catch {
+    throw new ApiError('Cannot connect to the local billing server. Please ensure the application is running on this computer.', 0, 'LOCAL_SERVER_UNAVAILABLE');
   }
+
+  const contentType = response.headers.get('content-type') || '';
+  const payload = contentType.includes('application/json') ? await response.json().catch(() => ({})) : null;
+  if (!response.ok) {
+    if (response.status === 401 && path !== '/auth/login' && path !== '/auth/setup-admin') clearStoredAuthToken();
+    throw new ApiError(payload?.error || `Request failed with status ${response.status}.`, response.status, payload?.code, payload?.details);
+  }
+  return payload as T;
 }
 
 export async function downloadInvoicePdf(invoiceId: number, fallbackFilename?: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Please sign in to download invoice PDFs.');
+  const token = getStoredAuthToken();
+  if (!token) throw new Error('Please sign in to download invoice PDFs.');
+  let response: Response;
+  try {
+    response = await fetch(`/api/invoices/${invoiceId}/pdf`, { headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    throw new Error('Cannot connect to the local billing server.');
   }
-
-  const invoice = await getInvoiceForPdf(invoiceId);
-  const idToken = await user.getIdToken();
-
-  const res = await fetch('/api/pdf/render', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({ invoice }),
-  });
-
-  if (!res.ok) {
-    let msg = 'Failed to download PDF.';
-    try {
-      const err = await res.json();
-      if (err?.error) msg = err.error;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload?.error || 'Failed to download PDF.');
   }
-
-  const blob = await res.blob();
-  const disposition = res.headers.get('content-disposition') || '';
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') || '';
   const match = /filename="([^"]+)"/.exec(disposition);
-  const filename =
-    match?.[1] ||
-    fallbackFilename ||
-    `Solanki_Tax_Invoice_${invoice.invoice_number ?? `DRAFT_${invoice.id}`}.pdf`;
-
+  const filename = match?.[1] || fallbackFilename || `Solanki_Tax_Invoice_${invoiceId}.pdf`;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
