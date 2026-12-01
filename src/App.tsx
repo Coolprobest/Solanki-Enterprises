@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import {
   LayoutDashboard,
   FilePlus2,
@@ -14,13 +13,8 @@ import {
   X,
   FlaskConical,
 } from 'lucide-react';
-import { auth } from './firebase.ts';
-import {
-  clearWorkspaceSession,
-  ensureWorkspaceSession,
-  UnauthorizedWorkspaceError,
-} from './lib/firestoreService.ts';
 import type { BusinessSettings, InvoiceRecord, UserProfile } from './shared/types.ts';
+import { apiRequest, clearStoredAuthToken, getStoredAuthToken } from './lib/api.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ToastContainer, type ToastMessage } from './components/Toast.tsx';
@@ -48,8 +42,6 @@ function BillingWorkspaceApp() {
   const [businessName, setBusinessName] = useState('SOLANKI ENTERPRISES');
   const [user, setUser] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
-  const [unauthorizedEmail, setUnauthorizedEmail] = useState<string | null>(null);
-  const [unauthorizedMessage, setUnauthorizedMessage] = useState<string | null>(null);
 
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -72,69 +64,32 @@ function BillingWorkspaceApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const sessionSeqRef = React.useRef(0);
-
-  const hydrateFromFirebaseUser = useCallback(
-    async (fbUser: FirebaseUser | null) => {
-      const seq = ++sessionSeqRef.current;
-
-      if (!fbUser) {
-        clearWorkspaceSession();
-        setUser(null);
-        setSettings(null);
-        setUnauthorizedEmail(null);
-        setUnauthorizedMessage(null);
-        setBooting(false);
-        return;
-      }
-
-      setBooting(true);
-      setUnauthorizedEmail(null);
-      setUnauthorizedMessage(null);
+  useEffect(() => {
+    let active = true;
+    const restoreLocalSession = async () => {
+      if (!getStoredAuthToken()) { setBooting(false); return; }
       try {
-        const session = await ensureWorkspaceSession(fbUser);
-        if (seq !== sessionSeqRef.current) return;
+        const session = await apiRequest<{ user: UserProfile; settings: BusinessSettings }>('/auth/me');
+        if (!active) return;
         setUser(session.user);
         setSettings(session.settings);
         setBusinessName(session.settings.business_name);
-      } catch (err: any) {
-        if (seq !== sessionSeqRef.current) return;
-        clearWorkspaceSession();
-        setUser(null);
-        setSettings(null);
-        if (err instanceof UnauthorizedWorkspaceError) {
-          setUnauthorizedEmail(err.email);
-          setUnauthorizedMessage(err.message);
-        } else {
-          notify('error', err?.message || 'Failed to initialize Firestore workspace session.');
-        }
+      } catch {
+        clearStoredAuthToken();
+        if (active) { setUser(null); setSettings(null); }
       } finally {
-        if (seq === sessionSeqRef.current) {
-          setBooting(false);
-        }
+        if (active) setBooting(false);
       }
-    },
-    [notify]
-  );
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      void hydrateFromFirebaseUser(fbUser);
-    });
-    return () => unsubscribe();
-  }, [hydrateFromFirebaseUser]);
+    };
+    void restoreLocalSession();
+    return () => { active = false; };
+  }, []);
 
   const handleLogout = async () => {
-    clearWorkspaceSession();
-    try {
-      await signOut(auth);
-    } catch {
-      // ignore
-    }
+    try { await apiRequest('/auth/logout', { method: 'POST' }); } catch { /* Session may have expired. */ }
+    clearStoredAuthToken();
     setUser(null);
     setSettings(null);
-    setUnauthorizedEmail(null);
-    setUnauthorizedMessage(null);
     setActiveNav('dashboard');
   };
 
@@ -167,12 +122,10 @@ function BillingWorkspaceApp() {
       <>
         <AuthScreen
           businessName={businessName}
-          unauthorizedEmail={unauthorizedEmail}
-          unauthorizedMessage={unauthorizedMessage}
-          onRetrySession={() => {
-            if (auth.currentUser) {
-              void hydrateFromFirebaseUser(auth.currentUser);
-            }
+          onAuthenticated={(session) => {
+            setUser(session.user);
+            setSettings(session.settings);
+            setBusinessName(session.settings.business_name);
           }}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
