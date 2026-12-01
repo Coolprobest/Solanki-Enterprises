@@ -135,13 +135,32 @@ function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
       err.statusCode = 400;
       throw err;
     }
-    if (isFinalizing && (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0)) {
-      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Quantity must be greater than 0.`);
+    const quantity = Number(item.quantity);
+    if (!Number.isFinite(quantity) || quantity < 0 || (isFinalizing && quantity <= 0)) {
+      const err: any = new Error(
+        `Line item #${i + 1} (${item.product_name}): Quantity must be a finite number${isFinalizing ? ' greater than 0' : ' of 0 or more'}.`
+      );
       err.statusCode = 400;
       throw err;
     }
     if (!Number.isFinite(Number(item.rate)) || Number(item.rate) < 0) {
-      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Rate cannot be negative.`);
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Rate must be a finite number of 0 or more.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Number.isFinite(Number(item.gst_rate)) || Number(item.gst_rate) < 0) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): GST rate must be a finite number of 0 or more.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!Number.isFinite(Number(item.discount_value)) || Number(item.discount_value) < 0) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Discount must be a finite number of 0 or more.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (item.product_id !== null && item.product_id !== undefined &&
+        (!Number.isInteger(Number(item.product_id)) || Number(item.product_id) <= 0)) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Invalid product reference.`);
       err.statusCode = 400;
       throw err;
     }
@@ -157,7 +176,11 @@ function enforceProductCatalogFields(items: InvoiceItemInput[]): InvoiceItemInpu
     const prod = findProduct.get(item.product_id) as
       | { id: number; hsn_code: string; gst_rate: number; selling_price: number }
       | undefined;
-    if (!prod) return item;
+    if (!prod) {
+      const err: any = new Error(`Selected product for "${item.product_name}" no longer exists. Remove it from the invoice and select a valid product.`);
+      err.statusCode = 400;
+      throw err;
+    }
     return {
       ...item,
       hsn_code: prod.hsn_code || '',
