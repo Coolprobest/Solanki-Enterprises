@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db, writeAuditLog } from './db.ts';
-import type { UserPermissions, UserProfile, UserRole } from '../src/shared/types.ts';
+import type { UserPermissions, UserProfile } from '../src/shared/types.ts';
 
 export const DEFAULT_ADMIN_PERMISSIONS: UserPermissions = {
   canManageCustomers: true,
@@ -38,19 +38,13 @@ export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
-export function parsePermissions(role: UserRole, jsonStr: string | null): UserPermissions {
-  if (role === 'ADMIN') return { ...DEFAULT_ADMIN_PERMISSIONS };
-  return { ...DEFAULT_ADMIN_PERMISSIONS };
-}
-
 export function mapUserRow(row: any): UserProfile {
-  const role: UserRole = 'ADMIN';
   return {
     id: row.id,
     name: row.name,
     email: row.email,
-    role,
-    permissions: parsePermissions(role, row.permissions_json),
+    role: 'ADMIN',
+    permissions: { ...DEFAULT_ADMIN_PERMISSIONS },
     is_active: Boolean(row.is_active),
     created_at: row.created_at,
   };
@@ -108,7 +102,7 @@ export function requireAuth(req: AuthRequest, res: Response, next: NextFunction)
     WHERE s.token_hash = ?
   `).get(tokenHash) as any;
 
-  if (!row) {
+  if (!row || row.role !== 'ADMIN') {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
     return;
   }
