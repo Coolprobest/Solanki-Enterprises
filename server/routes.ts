@@ -1480,7 +1480,22 @@ apiRouter.get('/invoices/:id/pdf', requireAuth, async (req, res) => {
     }
 
     const pdfBuffer = await generateInvoicePdfBuffer(invoice);
-    const filename = `Solanki_Tax_Invoice_${invoice.invoice_number ?? `DRAFT_${invoice.id}`}.pdf`;
+    const filename = invoice.status === 'CANCELLED'
+      ? `Solanki_Tax_Invoice_${invoice.invoice_number}_CANCELLED.pdf`
+      : `Solanki_Tax_Invoice_${invoice.invoice_number ?? `DRAFT_${invoice.id}`}.pdf`;
+
+    // Persist a successfully regenerated document so future downloads use the saved PDF.
+    if (invoice.status !== 'DRAFT') {
+      db.prepare(`
+        INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+        VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+        ON CONFLICT(invoice_id) DO UPDATE SET
+          filename = excluded.filename,
+          pdf_data = excluded.pdf_data,
+          generated_at = datetime('now')
+      `).run(id, filename, pdfBuffer);
+    }
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(pdfBuffer);
