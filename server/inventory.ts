@@ -1,5 +1,5 @@
 import { db, writeAuditLog } from './db.ts';
-import { getTodayIST, round2 } from '../src/shared/gst.ts';
+import { getTodayIST, round2, roundQuantity } from '../src/shared/gst.ts';
 import type { ProductBatch } from '../src/shared/types.ts';
 
 export interface ProductStockSummary {
@@ -46,9 +46,9 @@ export function getProductStockSummary(productId: number, todayIST = getTodayIST
   }
 
   return {
-    available_stock: round2(available),
-    expired_stock: round2(expired),
-    total_stock: round2(available + expired),
+    available_stock: roundQuantity(available),
+    expired_stock: roundQuantity(expired),
+    total_stock: roundQuantity(available + expired),
     nearest_expiry: nearestExpiry,
     active_batch_count: activeCount,
   };
@@ -117,8 +117,8 @@ export function createBatchFromPurchase(params: {
     cleanMfg,
     cleanExpiry,
     params.purchaseDate,
-    round2(params.quantity),
-    round2(params.quantity),
+    roundQuantity(params.quantity),
+    roundQuantity(params.quantity),
     round2(params.purchasePrice),
     params.supplierRef,
     params.purchaseId ?? null,
@@ -136,7 +136,7 @@ export function createBatchFromPurchase(params: {
     params.productId,
     batchId,
     params.movementType,
-    round2(params.quantity),
+    roundQuantity(params.quantity),
     params.purchaseId ? 'PURCHASE' : 'OPENING_STOCK',
     params.purchaseId ?? batchId,
     params.reason || `Stock received (${params.supplierRef})`,
@@ -185,10 +185,10 @@ export function allocateStockFEFO(params: {
     expiry_date: string | null;
   }>;
 
-  const totalAvailable = round2(activeBatches.reduce((sum, b) => sum + b.qty_remaining, 0));
-  const needed = round2(params.quantityNeeded);
+  const totalAvailable = roundQuantity(activeBatches.reduce((sum, b) => sum + b.qty_remaining, 0));
+  const needed = roundQuantity(params.quantityNeeded);
 
-  if (totalAvailable + 1e-6 < needed) {
+  if (totalAvailable + 1e-9 < needed) {
     const expiredRow = db.prepare(`
       SELECT COALESCE(SUM(qty_remaining), 0) as expired_qty
       FROM inventory_batches
@@ -198,7 +198,7 @@ export function allocateStockFEFO(params: {
 
     const expiredNote =
       expiredRow.expired_qty > 0
-        ? ` (${round2(expiredRow.expired_qty)} unit(s) exist in expired batches and cannot be allocated)`
+        ? ` (${roundQuantity(expiredRow.expired_qty)} unit(s) exist in expired batches and cannot be allocated)`
         : '';
 
     const err: any = new Error(
@@ -213,10 +213,10 @@ export function allocateStockFEFO(params: {
   const allocations: Array<{ batchId: number; batchNumber: string; allocated: number }> = [];
 
   for (const batch of activeBatches) {
-    if (remainingToAllocate <= 1e-6) break;
-    const take = round2(Math.min(batch.qty_remaining, remainingToAllocate));
-    const newRemaining = round2(Math.max(0, batch.qty_remaining - take));
-    const newStatus = newRemaining <= 1e-6 ? 'EXHAUSTED' : 'ACTIVE';
+    if (remainingToAllocate <= 1e-9) break;
+    const take = roundQuantity(Math.min(batch.qty_remaining, remainingToAllocate));
+    const newRemaining = roundQuantity(Math.max(0, batch.qty_remaining - take));
+    const newStatus = newRemaining <= 1e-9 ? 'EXHAUSTED' : 'ACTIVE';
 
     db.prepare(`
       UPDATE inventory_batches
@@ -258,7 +258,7 @@ export function allocateStockFEFO(params: {
       allocated: take,
     });
 
-    remainingToAllocate = round2(remainingToAllocate - take);
+    remainingToAllocate = roundQuantity(remainingToAllocate - take);
   }
 
   return allocations;
@@ -292,7 +292,7 @@ export function reverseInvoiceStockAllocations(params: {
   }>;
 
   for (const alloc of allocations) {
-    const newQty = round2(alloc.qty_remaining + alloc.quantity_allocated);
+    const newQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
     const isExpired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
     const newStatus = isExpired ? 'EXPIRED' : 'ACTIVE';
 
@@ -336,7 +336,12 @@ export function adjustProductStock(params: {
   userId: number;
   userName: string;
 }): void {
-  const change = round2(params.quantityChange);
+  const change = roundQuantity(params.quantityChange);
+  if (!Number.isFinite(change)) {
+    const err: any = new Error('Adjustment quantity must be a finite number.');
+    err.statusCode = 400;
+    throw err;
+  }
   if (change === 0) {
     const err: any = new Error('Adjustment quantity cannot be zero.');
     err.statusCode = 400;
@@ -368,7 +373,7 @@ export function adjustProductStock(params: {
         err.statusCode = 404;
         throw err;
       }
-      const nextQty = round2(batch.qty_remaining + change);
+      const nextQty = roundQuantity(batch.qty_remaining + change);
       if (nextQty < 0) {
         const err: any = new Error(`Adjustment would make batch ${batch.batch_number} stock negative (current: ${batch.qty_remaining}).`);
         err.statusCode = 400;
@@ -405,7 +410,7 @@ export function adjustProductStock(params: {
       // Negative adjustment without specifying a batch: deduct using FEFO from active batches
       const needed = Math.abs(change);
       const summary = getProductStockSummary(params.productId, todayIST);
-      if (summary.available_stock + 1e-6 < needed) {
+      if (summary.available_stock + 1e-9 < needed) {
         const err: any = new Error(
           `Cannot deduct ${needed}; only ${summary.available_stock} non-expired units available.`
         );
@@ -424,9 +429,9 @@ export function adjustProductStock(params: {
 
       let rem = needed;
       for (const b of batches) {
-        if (rem <= 1e-6) break;
-        const take = round2(Math.min(b.qty_remaining, rem));
-        const nextQty = round2(b.qty_remaining - take);
+        if (rem <= 1e-9) break;
+        const take = roundQuantity(Math.min(b.qty_remaining, rem));
+        const nextQty = roundQuantity(b.qty_remaining - take);
         db.prepare('UPDATE inventory_batches SET qty_remaining = ?, status = ? WHERE id = ?').run(
           nextQty,
           nextQty <= 0 ? 'EXHAUSTED' : 'ACTIVE',
@@ -438,7 +443,7 @@ export function adjustProductStock(params: {
             reference_type, reference_id, reason, created_by, created_by_name
           ) VALUES (?, ?, 'ADJUSTMENT', ?, 'MANUAL_ADJUSTMENT', ?, ?, ?, ?)
         `).run(params.productId, b.id, -take, b.id, params.reason.trim(), params.userId, params.userName);
-        rem = round2(rem - take);
+        rem = roundQuantity(rem - take);
       }
     }
 
