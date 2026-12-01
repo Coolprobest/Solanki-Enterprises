@@ -828,15 +828,36 @@ apiRouter.post('/products', requireAuth, requirePermission('canManageProducts'),
     const category = String(b.category || 'Laboratory Chemicals').trim() || 'Laboratory Chemicals';
     const unit = String(b.unit || 'Lit').trim() || 'Lit';
     const gstRate = Number(b.gst_rate ?? 18);
-    const sellingPrice = round2(Number(b.selling_price ?? 0));
-    const purchasePrice = round2(Number(b.purchase_price ?? 0));
-    const minThreshold = round2(Number(b.min_stock_threshold ?? 5));
-    const openingStock = roundQuantity(Number(b.opening_stock ?? 0));
+    const rawSellingPrice = Number(b.selling_price ?? 0);
+    const rawPurchasePrice = Number(b.purchase_price ?? 0);
+    const rawMinThreshold = Number(b.min_stock_threshold ?? 5);
+    const rawOpeningStock = Number(b.opening_stock ?? 0);
 
     if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 28) {
       res.status(400).json({ error: 'GST percentage must be between 0 and 28.' });
       return;
     }
+    if (!Number.isFinite(rawSellingPrice) || rawSellingPrice < 0) {
+      res.status(400).json({ error: 'Selling price must be a valid non-negative number.' });
+      return;
+    }
+    if (!Number.isFinite(rawPurchasePrice) || rawPurchasePrice < 0) {
+      res.status(400).json({ error: 'Purchase price must be a valid non-negative number.' });
+      return;
+    }
+    if (!Number.isFinite(rawMinThreshold) || rawMinThreshold < 0) {
+      res.status(400).json({ error: 'Minimum stock threshold must be a valid non-negative number.' });
+      return;
+    }
+    if (!Number.isFinite(rawOpeningStock) || rawOpeningStock < 0) {
+      res.status(400).json({ error: 'Opening stock must be a valid non-negative number.' });
+      return;
+    }
+
+    const sellingPrice = round2(rawSellingPrice);
+    const purchasePrice = round2(rawPurchasePrice);
+    const minThreshold = round2(rawMinThreshold);
+    const openingStock = roundQuantity(rawOpeningStock);
 
     const tx = db.transaction(() => {
       db.prepare('INSERT OR IGNORE INTO product_categories (name) VALUES (?)').run(category);
@@ -910,6 +931,28 @@ apiRouter.put('/products/:id', requireAuth, requirePermission('canManageProducts
 
     const category = String(b.category || 'Laboratory Chemicals').trim() || 'Laboratory Chemicals';
     const unit = String(b.unit || 'Lit').trim() || 'Lit';
+    const gstRate = Number(b.gst_rate ?? 18);
+    const sellingPrice = Number(b.selling_price ?? 0);
+    const purchasePrice = Number(b.purchase_price ?? 0);
+    const minThreshold = Number(b.min_stock_threshold ?? 5);
+
+    if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 28) {
+      res.status(400).json({ error: 'GST percentage must be between 0 and 28.' });
+      return;
+    }
+    if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+      res.status(400).json({ error: 'Selling price must be a valid non-negative number.' });
+      return;
+    }
+    if (!Number.isFinite(purchasePrice) || purchasePrice < 0) {
+      res.status(400).json({ error: 'Purchase price must be a valid non-negative number.' });
+      return;
+    }
+    if (!Number.isFinite(minThreshold) || minThreshold < 0) {
+      res.status(400).json({ error: 'Minimum stock threshold must be a valid non-negative number.' });
+      return;
+    }
+
     db.prepare('INSERT OR IGNORE INTO product_categories (name) VALUES (?)').run(category);
     db.prepare('INSERT OR IGNORE INTO product_units (name) VALUES (?)').run(unit);
 
