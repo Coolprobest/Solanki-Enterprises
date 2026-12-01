@@ -38,6 +38,15 @@ export function initializeDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      email TEXT NOT NULL COLLATE NOCASE,
+      ip_address TEXT NOT NULL,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      window_started_at TEXT NOT NULL,
+      locked_until TEXT,
+      PRIMARY KEY (email, ip_address)
+    );
+
     CREATE TABLE IF NOT EXISTS business_settings (
       id INTEGER PRIMARY KEY CHECK(id = 1),
       business_name TEXT NOT NULL,
