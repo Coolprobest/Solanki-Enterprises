@@ -466,7 +466,7 @@ apiRouter.get('/customers/:id', requireAuth, (req, res) => {
 
     const purchasedProducts = db.prepare(`
       SELECT ii.product_name, ii.hsn_code, ii.unit,
-             ROUND(SUM(ii.quantity), 2) as total_qty,
+             ROUND(SUM(ii.quantity), 6) as total_qty,
              ROUND(SUM(ii.final_amount), 2) as total_value,
              MAX(i.invoice_date) as last_bought_date,
              COUNT(DISTINCT i.id) as order_count
@@ -1615,7 +1615,7 @@ apiRouter.get('/reports', requireAuth, requirePermission('canViewReports'), (req
              ii.product_name,
              ii.hsn_code,
              ii.unit,
-             ROUND(SUM(ii.quantity), 2) as qty_sold,
+             ROUND(SUM(ii.quantity), 6) as qty_sold,
              ROUND(SUM(ii.taxable_amount), 2) as taxable_value,
              ROUND(SUM(ii.gst_amount), 2) as gst_collected,
              ROUND(SUM(ii.final_amount), 2) as sales_value,
