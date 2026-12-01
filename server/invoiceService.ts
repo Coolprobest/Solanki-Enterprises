@@ -148,13 +148,23 @@ function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
       err.statusCode = 400;
       throw err;
     }
-    if (!Number.isFinite(Number(item.gst_rate)) || Number(item.gst_rate) < 0) {
-      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): GST rate must be a finite number of 0 or more.`);
+    if (!Number.isFinite(Number(item.gst_rate)) || Number(item.gst_rate) < 0 || Number(item.gst_rate) > 28) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): GST rate must be between 0 and 28%.`);
       err.statusCode = 400;
       throw err;
     }
     if (!Number.isFinite(Number(item.discount_value)) || Number(item.discount_value) < 0) {
       const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Discount must be a finite number of 0 or more.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (item.discount_type === 'PERCENT' && Number(item.discount_value) > 100) {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Percentage discount cannot exceed 100%.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (item.discount_type !== 'PERCENT' && item.discount_type !== 'FIXED') {
+      const err: any = new Error(`Line item #${i + 1} (${item.product_name}): Invalid discount type.`);
       err.statusCode = 400;
       throw err;
     }
