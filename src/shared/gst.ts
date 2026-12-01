@@ -39,6 +39,12 @@ export const INDIAN_STATES: Array<{ code: string; name: string }> = [
   { code: '38', name: 'Ladakh' },
 ];
 
+/** Preserve fractional stock and billing quantities to 6 decimal places. Monetary values use round2. */
+export function roundQuantity(value: number): number {
+  if (!Number.isFinite(value)) return value;
+  return Math.round((value + Number.EPSILON) * 1_000_000) / 1_000_000;
+}
+
 export function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100) / 100;
