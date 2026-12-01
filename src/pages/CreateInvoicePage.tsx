@@ -305,7 +305,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
     const warnings: Record<number, string> = {};
     requestedByProduct.forEach((reqQty, prodId) => {
       const p = productMap.get(prodId);
-      if (p && reqQty > p.available_stock + 1e-6) {
+      if (p && reqQty > p.available_stock + 1e-9) {
         warnings[prodId] = `Requested ${formatCompactNumber(reqQty)} ${p.unit} exceeds available non-expired stock (${formatCompactNumber(p.available_stock)} ${p.unit})${
           p.expired_stock > 0 ? `; ${formatCompactNumber(p.expired_stock)} expired excluded` : ''
         }.`;
