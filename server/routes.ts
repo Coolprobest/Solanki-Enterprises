@@ -1197,8 +1197,8 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           e.statusCode = 400;
           throw e;
         }
-        if (!Number.isFinite(gstRate) || gstRate < 0) {
-          const e: any = new Error(`Line #${i + 1} (${prod.name}): GST rate must be a finite number of 0 or more.`);
+        if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 28) {
+          const e: any = new Error(`Line #${i + 1} (${prod.name}): GST rate must be between 0 and 28%.`);
           e.statusCode = 400;
           throw e;
         }
