@@ -625,17 +625,23 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
   const finalizedId = tx();
   const hydrated = hydrateInvoice(finalizedId)!;
 
-  // Generate and store permanent A4 PDF in invoice_documents
-  const pdfBuffer = await generateInvoicePdfBuffer(hydrated);
-  const filename = `Solanki_Tax_Invoice_${hydrated.invoice_number}.pdf`;
-  db.prepare(`
-    INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
-    VALUES (?, ?, 'application/pdf', ?, datetime('now'))
-    ON CONFLICT(invoice_id) DO UPDATE SET
-      filename = excluded.filename,
-      pdf_data = excluded.pdf_data,
-      generated_at = datetime('now')
-  `).run(finalizedId, filename, pdfBuffer);
+  // The invoice and stock transaction is already committed. PDF generation is a
+  // separate I/O step, so never report finalization as failed after it has committed.
+  // The authenticated PDF endpoint can generate and persist the document on demand.
+  try {
+    const pdfBuffer = await generateInvoicePdfBuffer(hydrated);
+    const filename = `Solanki_Tax_Invoice_${hydrated.invoice_number}.pdf`;
+    db.prepare(`
+      INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+      VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+      ON CONFLICT(invoice_id) DO UPDATE SET
+        filename = excluded.filename,
+        pdf_data = excluded.pdf_data,
+        generated_at = datetime('now')
+    `).run(finalizedId, filename, pdfBuffer);
+  } catch (pdfError) {
+    console.error('[Invoice PDF] Finalized invoice saved; PDF will be generated on download.', pdfError);
+  }
 
   return hydrateInvoice(finalizedId)!;
 }
@@ -699,17 +705,22 @@ export async function cancelInvoice(
   tx();
   const updated = hydrateInvoice(invoiceId)!;
 
-  // Regenerate stored PDF with CANCELLED watermark so stored document stays accurate
-  const pdfBuffer = await generateInvoicePdfBuffer(updated);
-  const filename = `Solanki_Tax_Invoice_${updated.invoice_number}_CANCELLED.pdf`;
-  db.prepare(`
-    INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
-    VALUES (?, ?, 'application/pdf', ?, datetime('now'))
-    ON CONFLICT(invoice_id) DO UPDATE SET
-      filename = excluded.filename,
-      pdf_data = excluded.pdf_data,
-      generated_at = datetime('now')
-  `).run(invoiceId, filename, pdfBuffer);
+  // Cancellation and stock reversal are already committed. A PDF rendering failure
+  // must not make the user think cancellation failed; the download endpoint retries it.
+  try {
+    const pdfBuffer = await generateInvoicePdfBuffer(updated);
+    const filename = `Solanki_Tax_Invoice_${updated.invoice_number}_CANCELLED.pdf`;
+    db.prepare(`
+      INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+      VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+      ON CONFLICT(invoice_id) DO UPDATE SET
+        filename = excluded.filename,
+        pdf_data = excluded.pdf_data,
+        generated_at = datetime('now')
+    `).run(invoiceId, filename, pdfBuffer);
+  } catch (pdfError) {
+    console.error('[Invoice PDF] Cancellation saved; cancelled PDF will be generated on download.', pdfError);
+  }
 
   return hydrateInvoice(invoiceId)!;
 }
