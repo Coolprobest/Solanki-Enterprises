@@ -269,13 +269,9 @@ export function formatINR(amount: number, showSymbol = true): string {
 }
 
 export function formatCompactNumber(amount: number): string {
-  const val = round2(Number(amount) || 0);
-  if (Number.isInteger(val)) {
-    return val.toLocaleString('en-IN');
-  }
+  const val = roundQuantity(Number(amount) || 0);
   return val.toLocaleString('en-IN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: 6,
   });
 }
 
