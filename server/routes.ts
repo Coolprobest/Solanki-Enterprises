@@ -1184,19 +1184,26 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           e.statusCode = 400;
           throw e;
         }
-        const qty = round2(Number(it.quantity) || 0);
-        const rate = round2(Number(it.purchase_rate) || 0);
+        const rawQty = Number(it.quantity);
+        const rawRate = Number(it.purchase_rate);
         const gstRate = Number(it.gst_rate ?? prod.gst_rate ?? 18);
-        if (qty <= 0) {
-          const e: any = new Error(`Line #${i + 1} (${prod.name}): Quantity must be greater than 0.`);
+        if (!Number.isFinite(rawQty) || rawQty <= 0) {
+          const e: any = new Error(`Line #${i + 1} (${prod.name}): Quantity must be a finite number greater than 0.`);
           e.statusCode = 400;
           throw e;
         }
-        if (rate < 0) {
-          const e: any = new Error(`Line #${i + 1} (${prod.name}): Purchase rate cannot be negative.`);
+        if (!Number.isFinite(rawRate) || rawRate < 0) {
+          const e: any = new Error(`Line #${i + 1} (${prod.name}): Purchase rate must be a finite number of 0 or more.`);
           e.statusCode = 400;
           throw e;
         }
+        if (!Number.isFinite(gstRate) || gstRate < 0) {
+          const e: any = new Error(`Line #${i + 1} (${prod.name}): GST rate must be a finite number of 0 or more.`);
+          e.statusCode = 400;
+          throw e;
+        }
+        const qty = round2(rawQty);
+        const rate = round2(rawRate);
 
         const lineTaxable = round2(qty * rate);
         const lineGst = round2((lineTaxable * gstRate) / 100);
