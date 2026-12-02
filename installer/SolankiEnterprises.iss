@@ -1,5 +1,5 @@
 #define MyAppName "SOLANKI ENTERPRISES Billing"
-#define MyAppVersion "1.0.1"
+#define MyAppVersion "1.0.2"
 #define MyPublisher "SOLANKI ENTERPRISES"
 #define MyVbsName "Launch-Solanki-Enterprises.vbs"
 [Setup]
