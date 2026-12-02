@@ -83,6 +83,39 @@ export async function downloadInvoicePdf(invoiceId: number, fallbackFilename?: s
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export async function downloadInvoiceRevisionPdf(
+  invoiceId: number,
+  revisionId: number,
+  fallbackFilename?: string
+): Promise<void> {
+  const token = getStoredAuthToken();
+  if (!token) throw new Error('Please sign in to download invoice PDFs.');
+  let response: Response;
+  try {
+    response = await fetch(`/api/invoices/${invoiceId}/revisions/${revisionId}/pdf`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new Error('Cannot connect to the local billing server.');
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload?.error || 'Failed to download the previous invoice PDF.');
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') || '';
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const filename = match?.[1] || fallbackFilename || `Solanki_Tax_Invoice_${invoiceId}_revision_${revisionId}.pdf`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function exportRowsToExcel(
   rows: Record<string, any>[],
   filename: string,
