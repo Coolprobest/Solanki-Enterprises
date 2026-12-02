@@ -308,6 +308,22 @@ export function initializeDatabase(): void {
       generated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS invoice_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER NOT NULL REFERENCES invoices(id),
+      revision_number INTEGER NOT NULL,
+      previous_invoice_json TEXT NOT NULL,
+      previous_allocations_json TEXT NOT NULL DEFAULT '[]',
+      previous_pdf_filename TEXT,
+      previous_pdf_data BLOB,
+      edit_reason TEXT NOT NULL,
+      edited_by INTEGER REFERENCES users(id),
+      edited_by_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(invoice_id, revision_number)
+    );
+    CREATE INDEX IF NOT EXISTS idx_invoice_revisions_invoice ON invoice_revisions(invoice_id, revision_number);
+
     CREATE TABLE IF NOT EXISTS audit_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER REFERENCES users(id),
