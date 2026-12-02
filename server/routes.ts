@@ -23,6 +23,7 @@ import {
 } from './inventory.ts';
 import {
   cancelInvoice,
+  editFinalizedInvoice,
   finalizeInvoice,
   getBusinessSettings,
   getNextAutomaticInvoiceNumber,
@@ -1492,6 +1493,37 @@ apiRouter.post('/invoices/finalize', requireAuth, async (req: AuthRequest, res) 
     res.status(201).json({ invoice });
   } catch (err) {
     handleError(res, err, 'Failed to finalize invoice.');
+  }
+});
+
+apiRouter.put('/invoices/:id/edit', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const reason = String(req.body?.reason || '').trim();
+    const invoice = await editFinalizedInvoice(id, req.body, reason, req.user!);
+    res.json({ invoice });
+  } catch (err) {
+    handleError(res, err, 'Failed to edit finalized invoice.');
+  }
+});
+
+apiRouter.get('/invoices/:id/revisions', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const exists = db.prepare('SELECT id FROM invoices WHERE id = ?').get(id);
+    if (!exists) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    const revisions = db.prepare(`
+      SELECT id, revision_number, edit_reason, edited_by_name, created_at
+      FROM invoice_revisions
+      WHERE invoice_id = ?
+      ORDER BY revision_number DESC
+    `).all(id);
+    res.json({ revisions });
+  } catch (err) {
+    handleError(res, err, 'Failed to load invoice revision history.');
   }
 });
 
