@@ -10,9 +10,10 @@ import {
   User,
   IndianRupee,
   FileSpreadsheet,
+  History,
   X,
 } from 'lucide-react';
-import { apiRequest, downloadInvoicePdf, exportRowsToExcel } from '../lib/api.ts';
+import { apiRequest, downloadInvoicePdf, downloadInvoiceRevisionPdf, exportRowsToExcel } from '../lib/api.ts';
 import { formatDateIN, formatINR } from '../shared/gst.ts';
 import type { InvoiceRecord, UserProfile } from '../shared/types.ts';
 import { InvoicePrintView } from '../components/InvoicePrintView.tsx';
@@ -49,6 +50,12 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
   const [paymentModalInv, setPaymentModalInv] = useState<any | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
+
+  const [revisionModalInvoice, setRevisionModalInvoice] = useState<any | null>(null);
+  const [invoiceRevisions, setInvoiceRevisions] = useState<any[]>([]);
+  const [revisionLoading, setRevisionLoading] = useState(false);
+  const [selectedRevision, setSelectedRevision] = useState<any | null>(null);
+  const [revisionDetailLoading, setRevisionDetailLoading] = useState(false);
 
   const canCancel = user.role === 'ADMIN' || user.permissions.canCancelInvoices;
   const canEditFinalized = user.role === 'ADMIN';
@@ -89,6 +96,37 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
       setViewingInvoice(res.invoice);
     } catch (err: any) {
       notify('error', err?.message || 'Could not load invoice details.');
+    }
+  };
+
+  const openRevisionHistory = async (invoice: any) => {
+    setRevisionModalInvoice(invoice);
+    setInvoiceRevisions([]);
+    setSelectedRevision(null);
+    setRevisionLoading(true);
+    try {
+      const res = await apiRequest<{ revisions: any[] }>(`/invoices/${invoice.id}/revisions`);
+      setInvoiceRevisions(res.revisions || []);
+    } catch (err: any) {
+      notify('error', err?.message || 'Could not load invoice revision history.');
+      setRevisionModalInvoice(null);
+    } finally {
+      setRevisionLoading(false);
+    }
+  };
+
+  const openRevisionDetail = async (revisionId: number) => {
+    if (!revisionModalInvoice) return;
+    setRevisionDetailLoading(true);
+    try {
+      const res = await apiRequest<{ revision: any }>(
+        `/invoices/${revisionModalInvoice.id}/revisions/${revisionId}`
+      );
+      setSelectedRevision(res.revision);
+    } catch (err: any) {
+      notify('error', err?.message || 'Could not load the previous invoice version.');
+    } finally {
+      setRevisionDetailLoading(false);
     }
   };
 
@@ -358,6 +396,16 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
                         {inv.status === 'FINALIZED' && canEditFinalized && (
                           <button
                             type="button"
+                            onClick={() => openRevisionHistory(inv)}
+                            className="p-1.5 text-slate-600 hover:text-violet-700 hover:bg-violet-50 rounded"
+                            title="View Revision History"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {inv.status === 'FINALIZED' && canEditFinalized && (
+                          <button
+                            type="button"
                             onClick={() => handleResumeDraft(inv.id)}
                             className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 rounded"
                             title="Edit Finalized Invoice"
@@ -417,6 +465,88 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Invoice Revision History Modal */}
+      {revisionModalInvoice && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Revision History — Invoice #{revisionModalInvoice.invoice_number}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">{revisionModalInvoice.buyer_name}</p>
+              </div>
+              <button type="button" onClick={() => { setRevisionModalInvoice(null); setSelectedRevision(null); }}
+                className="rounded p-1.5 text-slate-500 hover:bg-slate-100" title="Close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid gap-4 p-5 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+              <section>
+                <h4 className="mb-2 text-sm font-semibold text-slate-800">Previous versions</h4>
+                {revisionLoading ? (
+                  <p className="text-sm text-slate-500">Loading revision history...</p>
+                ) : invoiceRevisions.length === 0 ? (
+                  <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-500">No previous edits have been recorded for this invoice.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {invoiceRevisions.map((revision) => (
+                      <button key={revision.id} type="button" onClick={() => openRevisionDetail(revision.id)}
+                        className={`w-full rounded-md border p-3 text-left transition ${selectedRevision?.id === revision.id ? 'border-violet-400 bg-violet-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-800">Before edit #{revision.revision_number}</span>
+                          <span className="text-[11px] text-slate-500">{formatDateIN(String(revision.created_at || '').slice(0, 10))}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-600">{revision.edit_reason}</p>
+                        <p className="mt-1 text-[11px] text-slate-500">Edited by {revision.edited_by_name || 'Admin'}</p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+              <section className="min-w-0 border-t border-slate-200 pt-4 md:border-l md:border-t-0 md:pl-4 md:pt-0">
+                <h4 className="mb-2 text-sm font-semibold text-slate-800">Saved invoice version</h4>
+                {revisionDetailLoading ? (
+                  <p className="text-sm text-slate-500">Loading saved version...</p>
+                ) : selectedRevision ? (
+                  <div className="space-y-3">
+                    <div className="rounded-md bg-slate-50 p-3 text-xs text-slate-600">
+                      <p><strong>Reason:</strong> {selectedRevision.edit_reason}</p>
+                      <p className="mt-1"><strong>Edited by:</strong> {selectedRevision.edited_by_name || 'Admin'}</p>
+                      <p className="mt-1"><strong>Date:</strong> {new Date(selectedRevision.created_at).toLocaleString('en-IN')}</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-sm">
+                      <div><span className="block text-xs text-slate-500">Customer</span><strong>{selectedRevision.invoice.buyer_name}</strong></div>
+                      <div><span className="block text-xs text-slate-500">Invoice date</span><strong>{formatDateIN(selectedRevision.invoice.invoice_date)}</strong></div>
+                      <div><span className="block text-xs text-slate-500">Taxable value</span><strong>{formatINR(selectedRevision.invoice.total_taxable)}</strong></div>
+                      <div><span className="block text-xs text-slate-500">GST</span><strong>{formatINR(selectedRevision.invoice.total_gst)}</strong></div>
+                      <div className="col-span-2"><span className="block text-xs text-slate-500">Grand total</span><strong>{formatINR(selectedRevision.invoice.grand_total)}</strong></div>
+                    </div>
+                    <div className="overflow-x-auto rounded-md border border-slate-200">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-600"><tr><th className="p-2 text-left">Item</th><th className="p-2 text-right">Qty</th><th className="p-2 text-right">Rate</th><th className="p-2 text-right">Amount</th></tr></thead>
+                        <tbody>{(selectedRevision.invoice.items || []).map((item: any, index: number) => (
+                          <tr key={item.id || index} className="border-t border-slate-100"><td className="p-2">{item.product_name}</td><td className="p-2 text-right">{item.quantity} {item.unit}</td><td className="p-2 text-right">{formatINR(item.rate)}</td><td className="p-2 text-right">{formatINR(item.final_amount)}</td></tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                    {selectedRevision.has_pdf && (
+                      <button type="button" onClick={() => downloadInvoiceRevisionPdf(revisionModalInvoice.id, selectedRevision.id,
+                        `Solanki_Tax_Invoice_${revisionModalInvoice.invoice_number}_revision_${selectedRevision.revision_number}.pdf`).catch((e) => notify('error', e.message))}
+                        className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-medium text-white hover:bg-blue-800">
+                        <Download className="h-3.5 w-3.5" /> Download previous PDF
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500">Select a previous version to view its saved invoice details.</p>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Invoice View / Print Modal */}
       {viewingInvoice && (
