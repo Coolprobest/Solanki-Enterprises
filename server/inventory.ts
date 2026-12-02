@@ -325,6 +325,60 @@ export function reverseInvoiceStockAllocations(params: {
   }
 }
 
+/**
+ * Reverses active allocations before an already-finalized invoice is edited.
+ * The caller must preserve allocation rows in the revision snapshot before invoking.
+ * Must be called inside the invoice edit transaction.
+ */
+export function reverseInvoiceStockAllocationsForEdit(params: {
+  invoiceId: number;
+  invoiceNumber: number;
+  reason: string;
+  userId: number | null;
+  userName: string;
+}): void {
+  const todayIST = getTodayIST();
+  const allocations = db.prepare(`
+    SELECT a.*, b.expiry_date, b.qty_remaining
+    FROM invoice_batch_allocations a
+    JOIN inventory_batches b ON b.id = a.batch_id
+    WHERE a.invoice_id = ? AND a.reversed = 0
+  `).all(params.invoiceId) as Array<{
+    id: number;
+    product_id: number;
+    batch_id: number;
+    batch_number: string;
+    quantity_allocated: number;
+    expiry_date: string | null;
+    qty_remaining: number;
+  }>;
+
+  for (const alloc of allocations) {
+    const nextQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
+    const expired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
+    db.prepare('UPDATE inventory_batches SET qty_remaining = ?, status = ? WHERE id = ?').run(
+      nextQty,
+      expired ? 'EXPIRED' : nextQty <= 0 ? 'EXHAUSTED' : 'ACTIVE',
+      alloc.batch_id
+    );
+    db.prepare('UPDATE invoice_batch_allocations SET reversed = 1 WHERE id = ?').run(alloc.id);
+    db.prepare(`
+      INSERT INTO stock_movements (
+        product_id, batch_id, movement_type, quantity_change,
+        reference_type, reference_id, reason, created_by, created_by_name
+      ) VALUES (?, ?, 'INVOICE_REVERSAL', ?, 'INVOICE_EDIT', ?, ?, ?, ?)
+    `).run(
+      alloc.product_id,
+      alloc.batch_id,
+      alloc.quantity_allocated,
+      params.invoiceId,
+      `Stock returned while editing Invoice #${params.invoiceNumber}: ${params.reason}`,
+      params.userId,
+      params.userName
+    );
+  }
+}
+
 export function adjustProductStock(params: {
   productId: number;
   batchId?: number | null;
