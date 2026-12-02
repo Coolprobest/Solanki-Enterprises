@@ -329,7 +329,38 @@ export async function generateInvoicePdfBuffer(invoice: InvoiceRecord): Promise<
     let y = drawSupplierAndHeader(false);
     y = drawTableHeader(y);
 
-    const footerBlockHeight = invoice.tax_type === 'INTRA_STATE' ? 148 : 130;
+    const gstGroups = new Map<string, {
+      hsn: string;
+      rate: number;
+      taxable: number;
+      cgst: number;
+      sgst: number;
+      igst: number;
+      totalTax: number;
+    }>();
+    for (const item of invoice.items || []) {
+      const key = `${item.hsn_code || 'N.A.'}|${Number(item.gst_rate) || 0}`;
+      const group = gstGroups.get(key) || {
+        hsn: item.hsn_code || 'N.A.',
+        rate: Number(item.gst_rate) || 0,
+        taxable: 0,
+        cgst: 0,
+        sgst: 0,
+        igst: 0,
+        totalTax: 0,
+      };
+      group.taxable += Number(item.taxable_amount) || 0;
+      group.cgst += Number(item.cgst_amount) || 0;
+      group.sgst += Number(item.sgst_amount) || 0;
+      group.igst += Number(item.igst_amount) || 0;
+      group.totalTax += Number(item.gst_amount) || 0;
+      gstGroups.set(key, group);
+    }
+    const gstSummaryRows = Array.from(gstGroups.values()).sort((a, b) =>
+      a.hsn.localeCompare(b.hsn) || a.rate - b.rate
+    );
+    const gstSummaryHeight = 15 + 14 + gstSummaryRows.length * 14 + 4;
+    const footerBlockHeight = (invoice.tax_type === 'INTRA_STATE' ? 148 : 130) + gstSummaryHeight;
     const minRowH = 16;
     const maxBodyYWithFooter = pageH - 28 - footerBlockHeight;
     const maxBodyYWithoutFooter = pageH - 36;
@@ -396,6 +427,74 @@ export async function generateInvoicePdfBuffer(invoice: InvoiceRecord): Promise<
     } else {
       drawTotalWordRow('Total Amount of IGST', invoice.igst_in_words, invoice.total_igst);
     }
+
+    // HSN/SAC-wise GST summary, grouped by HSN and tax rate.
+    const summaryTitleH = 15;
+    const summaryHeaderH = 14;
+    const summaryRowH = 14;
+    const summaryCols = invoice.tax_type === 'INTRA_STATE'
+      ? [
+          { label: 'HSN/SAC', width: 75, align: 'left' as const },
+          { label: 'Taxable Value', width: 85, align: 'right' as const },
+          { label: 'CGST Rate', width: 50, align: 'right' as const },
+          { label: 'CGST Amount', width: 75, align: 'right' as const },
+          { label: 'SGST Rate', width: 50, align: 'right' as const },
+          { label: 'SGST Amount', width: 75, align: 'right' as const },
+          { label: 'Total Tax', width: 129.28, align: 'right' as const },
+        ]
+      : [
+          { label: 'HSN/SAC', width: 85, align: 'left' as const },
+          { label: 'Taxable Value', width: 105, align: 'right' as const },
+          { label: 'IGST Rate', width: 75, align: 'right' as const },
+          { label: 'IGST Amount', width: 105, align: 'right' as const },
+          { label: 'Total Tax Amount', width: 114.28, align: 'right' as const },
+        ];
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#000000');
+    doc.text('HSN/SAC-wise GST Summary', marginX + 2, y + 2, { width: contentW - 4 });
+    y += summaryTitleH;
+    const drawSummaryRow = (values: string[], isHeader: boolean) => {
+      const h = isHeader ? summaryHeaderH : summaryRowH;
+      doc.lineWidth(0.6).strokeColor(borderColor).rect(marginX, y, contentW, h).stroke();
+      let x = marginX;
+      summaryCols.forEach((col, index) => {
+        if (index > 0) doc.moveTo(x, y).lineTo(x, y + h).stroke();
+        doc.font(isHeader ? 'Helvetica-Bold' : 'Helvetica').fontSize(isHeader ? 6.8 : 7.2);
+        doc.text(values[index] || '', x + 2, y + 3.5, {
+          width: col.width - 4,
+          align: col.align,
+          ellipsis: true,
+        });
+        x += col.width;
+      });
+      y += h;
+    };
+    drawSummaryRow(summaryCols.map((col) => col.label), true);
+    for (const group of gstSummaryRows) {
+      const values = invoice.tax_type === 'INTRA_STATE'
+        ? [
+            group.hsn,
+            fmtMoney(round2(group.taxable)),
+            `${formatCompactNumber(group.rate / 2)}%`,
+            fmtMoney(round2(group.cgst)),
+            `${formatCompactNumber(group.rate / 2)}%`,
+            fmtMoney(round2(group.sgst)),
+            fmtMoney(round2(group.totalTax)),
+          ]
+        : [
+            group.hsn,
+            fmtMoney(round2(group.taxable)),
+            `${formatCompactNumber(group.rate)}%`,
+            fmtMoney(round2(group.igst)),
+            fmtMoney(round2(group.totalTax)),
+          ];
+      drawSummaryRow(values, false);
+    }
+    drawSummaryRow(
+      invoice.tax_type === 'INTRA_STATE'
+        ? ['Total', fmtMoney(invoice.total_taxable), '', fmtMoney(invoice.total_cgst), '', fmtMoney(invoice.total_sgst), fmtMoney(invoice.total_gst)]
+        : ['Total', fmtMoney(invoice.total_taxable), '', fmtMoney(invoice.total_igst), fmtMoney(invoice.total_gst)],
+      false
+    );
 
     // GSTIN & PAN row
     const taxIdH = 18;
