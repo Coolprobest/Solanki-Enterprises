@@ -1527,6 +1527,69 @@ apiRouter.get('/invoices/:id/revisions', requireAuth, requireAdmin, (req, res) =
   }
 });
 
+apiRouter.get('/invoices/:id/revisions/:revisionId', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const invoiceId = Number(req.params.id);
+    const revisionId = Number(req.params.revisionId);
+    const revision = db.prepare(`
+      SELECT id, invoice_id, revision_number, previous_invoice_json, edit_reason,
+             edited_by_name, created_at, previous_pdf_filename
+      FROM invoice_revisions
+      WHERE id = ? AND invoice_id = ?
+    `).get(revisionId, invoiceId) as any;
+    if (!revision) {
+      res.status(404).json({ error: 'Invoice revision not found.' });
+      return;
+    }
+    let invoice;
+    try {
+      invoice = JSON.parse(revision.previous_invoice_json);
+    } catch {
+      res.status(500).json({ error: 'The saved invoice revision could not be read.' });
+      return;
+    }
+    res.json({
+      revision: {
+        id: revision.id,
+        revision_number: revision.revision_number,
+        edit_reason: revision.edit_reason,
+        edited_by_name: revision.edited_by_name,
+        created_at: revision.created_at,
+        has_pdf: Boolean(revision.previous_pdf_filename),
+        invoice,
+      },
+    });
+  } catch (err) {
+    handleError(res, err, 'Failed to load invoice revision.');
+  }
+});
+
+apiRouter.get('/invoices/:id/revisions/:revisionId/pdf', requireAuth, requireAdmin, (req, res) => {
+  try {
+    const invoiceId = Number(req.params.id);
+    const revisionId = Number(req.params.revisionId);
+    const revision = db.prepare(`
+      SELECT previous_pdf_filename, previous_pdf_data
+      FROM invoice_revisions
+      WHERE id = ? AND invoice_id = ?
+    `).get(revisionId, invoiceId) as { previous_pdf_filename: string | null; previous_pdf_data: Buffer | null } | undefined;
+    if (!revision) {
+      res.status(404).json({ error: 'Invoice revision not found.' });
+      return;
+    }
+    if (!revision.previous_pdf_data) {
+      res.status(404).json({ error: 'No PDF was saved for this invoice revision.' });
+      return;
+    }
+    const filename = revision.previous_pdf_filename || `Solanki_Tax_Invoice_${invoiceId}_previous.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
+    res.send(revision.previous_pdf_data);
+  } catch (err) {
+    handleError(res, err, 'Failed to download previous invoice PDF.');
+  }
+});
+
 apiRouter.post(
   '/invoices/:id/cancel',
   requireAuth,
