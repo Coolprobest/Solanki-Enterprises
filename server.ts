@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { db, initializeDatabase } from './server/db.ts';
 import { ensureEnvAdminIfConfigured } from './server/auth.ts';
 import { apiRouter } from './server/routes.ts';
@@ -37,6 +36,7 @@ async function startServer() {
   const distDir = path.resolve(process.cwd(), 'dist');
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
