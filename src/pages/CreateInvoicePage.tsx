@@ -68,6 +68,8 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
   // Invoice header state
   const [draftId, setDraftId] = useState<number | null>(null);
+  const [isEditingFinalized, setIsEditingFinalized] = useState(false);
+  const [editReason, setEditReason] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState<string>('');
   const [invoiceDate, setInvoiceDate] = useState<string>(getTodayIST());
   const [orderNo, setOrderNo] = useState('');
@@ -162,6 +164,9 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   useEffect(() => {
     if (draftToEdit) {
       setDraftId(draftToEdit.id);
+      setIsEditingFinalized(draftToEdit.status === 'FINALIZED');
+      setEditReason('');
+      setInvoiceNumber(draftToEdit.invoice_number != null ? String(draftToEdit.invoice_number) : '');
       setInvoiceDate(draftToEdit.invoice_date || getTodayIST());
       setOrderNo(draftToEdit.order_no || '');
       setOrderDate(draftToEdit.order_date || '');
@@ -367,6 +372,9 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
   const resetForm = async () => {
     setDraftId(null);
+    setIsEditingFinalized(false);
+    setEditReason('');
+    setInvoiceNumber('');
     setFinalizedInvoice(null);
     setCustomerId(null);
     setCustomerSearch('');
@@ -471,15 +479,25 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   const handleFinalize = async () => {
     setSubmitting('finalize');
     try {
-      const res = await apiRequest<{ invoice: InvoiceRecord }>('/invoices/finalize', {
-        method: 'POST',
-        body: buildPayload(),
-      });
+      const res = isEditingFinalized
+        ? await apiRequest<{ invoice: InvoiceRecord }>(`/invoices/${draftId}/edit`, {
+            method: 'PUT',
+            body: { ...buildPayload(), reason: editReason },
+          })
+        : await apiRequest<{ invoice: InvoiceRecord }>('/invoices/finalize', {
+            method: 'POST',
+            body: buildPayload(),
+          });
       setFinalizedInvoice(res.invoice);
-      notify('success', `Tax Invoice #${res.invoice.invoice_number} finalized, stock deducted, and PDF saved.`);
+      notify(
+        'success',
+        isEditingFinalized
+          ? `Invoice #${res.invoice.invoice_number} updated. Stock and PDF have been reconciled.`
+          : `Tax Invoice #${res.invoice.invoice_number} finalized, stock deducted, and PDF saved.`
+      );
       await loadMasterData();
     } catch (err: any) {
-      notify('error', err?.message || 'Failed to finalize invoice.');
+      notify('error', err?.message || (isEditingFinalized ? 'Failed to update invoice.' : 'Failed to finalize invoice.'));
     } finally {
       setSubmitting(null);
     }
@@ -525,7 +543,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
             <div>
               <h1 className="text-base font-semibold text-slate-900">
-                Tax Invoice #{finalizedInvoice.invoice_number} Finalized
+                Tax Invoice #{finalizedInvoice.invoice_number} {isEditingFinalized ? 'Updated' : 'Finalized'}
               </h1>
               <p className="text-xs text-slate-600 mt-0.5">
                 Buyer: <strong>{finalizedInvoice.buyer_name}</strong> · Grand Total:{' '}
@@ -580,7 +598,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-slate-900">
-            {draftId ? `Edit Draft Invoice (#${draftId})` : 'Create GST Tax Invoice'}
+            {isEditingFinalized ? `Edit Finalized Invoice (#${invoiceNumber})` : draftId ? `Edit Draft Invoice (#${draftId})` : 'Create GST Tax Invoice'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Next automatic bill number: <strong className="font-mono text-slate-800">#{nextAutoNumber}</strong> ·{' '}
@@ -600,7 +618,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
             <RotateCcw className="w-3.5 h-3.5" />
             Clear Form
           </button>
-          <button
+          {!isEditingFinalized && <button
             type="button"
             onClick={handleSaveDraft}
             disabled={submitting !== null}
@@ -608,7 +626,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
           >
             <Save className="w-3.5 h-3.5" />
             {submitting === 'draft' ? 'Saving...' : 'Save as Draft'}
-          </button>
+          </button>}
           <button
             type="button"
             onClick={() => setPreviewOpen(true)}
@@ -624,10 +642,19 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
           >
             <CheckCircle2 className="w-4 h-4" />
-            {submitting === 'finalize' ? 'Finalizing...' : 'Finalize Invoice'}
+            {submitting === 'finalize' ? (isEditingFinalized ? 'Saving Changes...' : 'Finalizing...') : (isEditingFinalized ? 'Save Invoice Changes' : 'Finalize Invoice')}
           </button>
         </div>
       </div>
+
+      {isEditingFinalized && (
+        <div className="no-print bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
+          <div className="text-sm font-semibold text-amber-900">Editing finalized invoice #{invoiceNumber}</div>
+          <p className="text-xs text-amber-800">The invoice number will remain unchanged. The previous invoice, PDF and stock allocations will be retained in revision history, and stock will be reconciled when you save.</p>
+          <label className="block text-xs font-medium text-amber-900">Reason for editing (required)</label>
+          <textarea value={editReason} onChange={(e) => setEditReason(e.target.value)} rows={2} placeholder="E.g. Customer exchanged one product for another" className="w-full rounded-md border border-amber-300 bg-white px-3 py-2 text-sm" />
+        </div>
+      )}
 
       {/* Main Billing Form */}
       <div className="no-print space-y-5">
@@ -792,7 +819,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                   type="number"
                   min={1}
                   step={1}
-                  disabled={!canEditNumber}
+                  disabled={isEditingFinalized || !canEditNumber}
                   value={invoiceNumber}
                   onChange={(e) => setInvoiceNumber(e.target.value)}
                   className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm font-mono font-semibold bg-white disabled:bg-slate-100 disabled:text-slate-600 focus:outline-none focus:border-blue-600"
