@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   FilePlus2,
@@ -18,14 +18,23 @@ import { apiRequest, clearStoredAuthToken, getStoredAuthToken } from './lib/api.
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { ToastContainer, type ToastMessage } from './components/Toast.tsx';
-import { DashboardPage } from './pages/DashboardPage.tsx';
-import { CreateInvoicePage } from './pages/CreateInvoicePage.tsx';
-import { InvoiceHistoryPage } from './pages/InvoiceHistoryPage.tsx';
-import { CustomersPage } from './pages/CustomersPage.tsx';
-import { ProductsPage } from './pages/ProductsPage.tsx';
-import { PurchasesPage } from './pages/PurchasesPage.tsx';
-import { ReportsPage } from './pages/ReportsPage.tsx';
-import { SettingsPage } from './pages/SettingsPage.tsx';
+
+
+
+
+
+
+
+
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage.tsx').then((module) => ({ default: module.DashboardPage })));
+const CreateInvoicePage = lazy(() => import('./pages/CreateInvoicePage.tsx').then((module) => ({ default: module.CreateInvoicePage })));
+const InvoiceHistoryPage = lazy(() => import('./pages/InvoiceHistoryPage.tsx').then((module) => ({ default: module.InvoiceHistoryPage })));
+const CustomersPage = lazy(() => import('./pages/CustomersPage.tsx').then((module) => ({ default: module.CustomersPage })));
+const ProductsPage = lazy(() => import('./pages/ProductsPage.tsx').then((module) => ({ default: module.ProductsPage })));
+const PurchasesPage = lazy(() => import('./pages/PurchasesPage.tsx').then((module) => ({ default: module.PurchasesPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage.tsx').then((module) => ({ default: module.ReportsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage.tsx').then((module) => ({ default: module.SettingsPage })));
 
 type NavKey =
   | 'dashboard'
@@ -288,6 +297,7 @@ function BillingWorkspaceApp() {
 
         {/* Page Container */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          <Suspense fallback={<div className="py-10 text-center text-sm text-slate-500">Loading page...</div>}>
           {activeNav === 'dashboard' && (
             <DashboardPage onNavigate={handleNavigate} notify={notify} />
           )}
@@ -341,6 +351,7 @@ function BillingWorkspaceApp() {
               notify={notify}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
