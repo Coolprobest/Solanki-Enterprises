@@ -46,13 +46,23 @@ type NavKey =
   | 'reports'
   | 'settings';
 
+const NAV_KEYS: NavKey[] = [
+  'dashboard', 'create-invoice', 'invoice-history', 'customers',
+  'products', 'purchases', 'reports', 'settings',
+];
+
+function getInitialNav(): NavKey {
+  const saved = window.sessionStorage.getItem('solanki-active-page');
+  return saved && NAV_KEYS.includes(saved as NavKey) ? saved as NavKey : 'dashboard';
+}
+
 function BillingWorkspaceApp() {
   const [booting, setBooting] = useState(true);
   const [businessName, setBusinessName] = useState('SOLANKI ENTERPRISES');
   const [user, setUser] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<BusinessSettings | null>(null);
 
-  const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
+  const [activeNav, setActiveNav] = useState<NavKey>(getInitialNav);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -94,11 +104,18 @@ function BillingWorkspaceApp() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    if (user && settings) {
+      window.sessionStorage.setItem('solanki-active-page', activeNav);
+    }
+  }, [activeNav, user, settings]);
+
   const handleLogout = async () => {
     try { await apiRequest('/auth/logout', { method: 'POST' }); } catch { /* Session may have expired. */ }
     clearStoredAuthToken();
     setUser(null);
     setSettings(null);
+    window.sessionStorage.removeItem('solanki-active-page');
     setActiveNav('dashboard');
   };
 
