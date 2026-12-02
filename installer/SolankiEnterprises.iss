@@ -1,7 +1,7 @@
 #define MyAppName "SOLANKI ENTERPRISES Billing"
 #define MyAppVersion "1.0.1"
 #define MyPublisher "SOLANKI ENTERPRISES"
-#define MyExeName "Launch-Solanki-Enterprises.vbs"
+#define MyVbsName "Launch-Solanki-Enterprises.vbs"
 [Setup]
 AppId={{A61C6D14-3B75-4F48-A2D2-0E4B6D6F6E91}
 AppName={#MyAppName}
@@ -28,8 +28,8 @@ Name: "{localappdata}\SOLANKI ENTERPRISES\data\backups"; Flags: uninsneveruninst
 [Files]
 Source: "payload\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
-Name: "{autodesktop}\Solanki Enterprises Billing"; Filename: "{app}\{#MyExeName}"; WorkingDir: "{app}"
-Name: "{autoprograms}\SOLANKI ENTERPRISES Billing"; Filename: "{app}\{#MyExeName}"; WorkingDir: "{app}"
+Name: "{autodesktop}\Solanki Enterprises Billing"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\{#MyVbsName}"""; WorkingDir: "{app}"
+Name: "{autoprograms}\SOLANKI ENTERPRISES Billing"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\{#MyVbsName}"""; WorkingDir: "{app}"
 Name: "{autoprograms}\Uninstall SOLANKI ENTERPRISES Billing"; Filename: "{uninstallexe}"
 [Run]
-Filename: "{app}\{#MyExeName}"; Description: "Launch SOLANKI ENTERPRISES Billing"; Flags: postinstall nowait skipifsilent
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\{#MyVbsName}"""; Description: "Launch SOLANKI ENTERPRISES Billing"; Flags: postinstall nowait skipifsilent
