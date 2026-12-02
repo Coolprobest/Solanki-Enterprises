@@ -359,7 +359,7 @@ export async function generateInvoicePdfBuffer(invoice: InvoiceRecord): Promise<
     const gstSummaryRows = Array.from(gstGroups.values()).sort((a, b) =>
       a.hsn.localeCompare(b.hsn) || a.rate - b.rate
     );
-    const gstSummaryHeight = 15 + 14 + gstSummaryRows.length * 14 + 4;
+    const gstSummaryHeight = 15 + 14 + (gstSummaryRows.length + 1) * 14 + 4;
     const footerBlockHeight = (invoice.tax_type === 'INTRA_STATE' ? 148 : 130) + gstSummaryHeight;
     const minRowH = 16;
     const maxBodyYWithFooter = pageH - 28 - footerBlockHeight;
