@@ -1,0 +1,50 @@
+name: Build Windows Installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Check out application
+        uses: actions/checkout@v4
+      - name: Set up Node.js runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+          architecture: x64
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Type-check application
+        run: npm run typecheck
+      - name: Build production frontend
+        run: npm run build
+      - name: Install production dependencies only
+        run: bun install --production --frozen-lockfile
+      - name: Verify bundled SQLite native module
+        shell: pwsh
+        run: |
+          node -e "const Database = require('better-sqlite3'); const db = new Database(':memory:'); console.log(db.prepare('SELECT 1 AS ok').get()); db.close();"
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Prepare self-contained application payload
+        shell: pwsh
+        run: ./installer/Build-Installer.ps1
+      - name: Compile Windows installer
+        shell: pwsh
+        run: |
+          $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+          $iscc = Join-Path $programFilesX86 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found: $iscc" }
+          & $iscc "installer\SolankiEnterprises.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed." }
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Solanki-Enterprises-Windows-Installer-x64
+          path: installer/output/Solanki-Enterprises-Setup-x64.exe
+          if-no-files-found: error
+          retention-days: 30
