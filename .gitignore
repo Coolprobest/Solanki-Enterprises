@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local business data and SQLite database files must never enter source control.
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
