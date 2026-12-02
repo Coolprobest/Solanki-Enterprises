@@ -51,6 +51,7 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
   const [savingPayment, setSavingPayment] = useState(false);
 
   const canCancel = user.role === 'ADMIN' || user.permissions.canCancelInvoices;
+  const canEditFinalized = user.role === 'ADMIN';
 
   const loadInvoices = useCallback(async () => {
     setLoading(true);
@@ -352,6 +353,16 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
                             title="View Customer"
                           >
                             <User className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {inv.status === 'FINALIZED' && canEditFinalized && (
+                          <button
+                            type="button"
+                            onClick={() => handleResumeDraft(inv.id)}
+                            className="p-1.5 text-slate-600 hover:text-amber-700 hover:bg-amber-50 rounded"
+                            title="Edit Finalized Invoice"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
                           </button>
                         )}
                         {inv.status === 'FINALIZED' && (
