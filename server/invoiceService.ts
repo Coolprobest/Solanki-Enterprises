@@ -1,5 +1,5 @@
 import { db, writeAuditLog } from './db.ts';
-import { allocateStockFEFO, reverseInvoiceStockAllocations } from './inventory.ts';
+import { allocateStockFEFO, reverseInvoiceStockAllocations, reverseInvoiceStockAllocationsForEdit } from './inventory.ts';
 import { generateInvoicePdfBuffer } from './pdfGenerator.ts';
 import { calculateInvoiceTotals, determineTaxType, getTodayIST, round2 } from '../src/shared/gst.ts';
 import type {
@@ -677,6 +677,235 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
   }
 
   return hydrateInvoice(finalizedId)!;
+}
+
+/**
+ * Edits an already-finalized invoice without changing its invoice number.
+ * Previous invoice data, batch allocations and PDF are archived before stock is
+ * reversed and reallocated. All database and stock changes are one transaction.
+ */
+export async function editFinalizedInvoice(
+  invoiceId: number,
+  payload: InvoicePayload,
+  reason: string,
+  user: UserProfile
+): Promise<InvoiceRecord> {
+  if (!reason || reason.trim().length < 3) {
+    const err: any = new Error('Please provide a reason for editing this invoice (at least 3 characters).');
+    err.statusCode = 400;
+    throw err;
+  }
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  validatePayload({ ...payload, items }, true);
+  for (const item of items) {
+    if (item.product_id) {
+      const product = db.prepare('SELECT id FROM products WHERE id = ?').get(item.product_id);
+      if (!product) {
+        const err: any = new Error(`Selected product for "${item.product_name}" no longer exists.`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+  }
+
+  const initial = hydrateInvoice(invoiceId);
+  if (!initial) {
+    const err: any = new Error('Invoice not found.');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (initial.status !== 'FINALIZED') {
+    const err: any = new Error('Only finalized invoices can be edited. Cancelled invoices are locked.');
+    err.statusCode = 409;
+    throw err;
+  }
+
+  let supplierSnapshot = initial.supplier_snapshot;
+  try {
+    const raw = db.prepare('SELECT supplier_snapshot_json FROM invoices WHERE id = ?').get(invoiceId) as
+      | { supplier_snapshot_json: string }
+      | undefined;
+    if (raw?.supplier_snapshot_json) supplierSnapshot = JSON.parse(raw.supplier_snapshot_json);
+  } catch {
+    // Retain the already-hydrated snapshot if legacy JSON cannot be parsed.
+  }
+  const invoiceDate = (payload.invoice_date || '').trim() || initial.invoice_date;
+  const buyerState = (payload.buyer_state || '').trim() || supplierSnapshot.state;
+  const taxType = determineTaxType(supplierSnapshot.state, buyerState, payload.buyer_gstin, supplierSnapshot.gstin);
+  const calc = calculateInvoiceTotals(items, taxType);
+
+  const tx = db.transaction(() => {
+    const current = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
+    if (!current || current.status !== 'FINALIZED') {
+      const err: any = new Error('This invoice is no longer editable. Refresh Invoice History and try again.');
+      err.statusCode = 409;
+      throw err;
+    }
+
+    const previousInvoice = hydrateInvoice(invoiceId)!;
+    const previousAllocations = db.prepare(
+      'SELECT * FROM invoice_batch_allocations WHERE invoice_id = ? ORDER BY id'
+    ).all(invoiceId);
+    const previousPdf = db.prepare(
+      'SELECT filename, pdf_data FROM invoice_documents WHERE invoice_id = ?'
+    ).get(invoiceId) as { filename: string; pdf_data: Buffer } | undefined;
+    const revisionNumber = Number((db.prepare(
+      'SELECT COALESCE(MAX(revision_number), 0) + 1 AS next_revision FROM invoice_revisions WHERE invoice_id = ?'
+    ).get(invoiceId) as { next_revision: number }).next_revision);
+
+    db.prepare(`
+      INSERT INTO invoice_revisions (
+        invoice_id, revision_number, previous_invoice_json, previous_allocations_json,
+        previous_pdf_filename, previous_pdf_data, edit_reason, edited_by, edited_by_name
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      invoiceId,
+      revisionNumber,
+      JSON.stringify(previousInvoice),
+      JSON.stringify(previousAllocations),
+      previousPdf?.filename ?? null,
+      previousPdf?.pdf_data ?? null,
+      reason.trim(),
+      user.id,
+      user.name
+    );
+
+    reverseInvoiceStockAllocationsForEdit({
+      invoiceId,
+      invoiceNumber: current.invoice_number,
+      reason: reason.trim(),
+      userId: user.id,
+      userName: user.name,
+    });
+
+    // Old allocation rows are safely archived above and old item IDs are no longer
+    // current. Remove them only after their full state has been captured.
+    db.prepare('DELETE FROM invoice_batch_allocations WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoice_documents WHERE invoice_id = ?').run(invoiceId);
+
+    const amountPaid = Number(current.amount_paid) || 0;
+    const paymentStatus =
+      amountPaid <= 0 ? 'UNPAID' : amountPaid + 0.005 >= calc.grand_total ? 'PAID' : 'PARTIAL';
+
+    db.prepare(`
+      UPDATE invoices SET
+        invoice_date = ?,
+        customer_id = ?,
+        buyer_name = ?,
+        buyer_address = ?,
+        buyer_city = ?,
+        buyer_state = ?,
+        buyer_pin = ?,
+        buyer_gstin = ?,
+        buyer_pan = ?,
+        buyer_phone = ?,
+        order_no = ?,
+        order_date = ?,
+        delivery_challan_no = ?,
+        delivery_challan_date = ?,
+        tax_type = ?,
+        total_taxable = ?,
+        total_cgst = ?,
+        total_sgst = ?,
+        total_igst = ?,
+        total_gst = ?,
+        grand_total = ?,
+        amount_in_words = ?,
+        cgst_in_words = ?,
+        sgst_in_words = ?,
+        igst_in_words = ?,
+        notes = ?,
+        payment_status = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(
+      invoiceDate,
+      payload.customer_id ?? null,
+      payload.buyer_name.trim(),
+      (payload.buyer_address || '').trim(),
+      (payload.buyer_city || '').trim(),
+      buyerState,
+      (payload.buyer_pin || '').trim(),
+      (payload.buyer_gstin || '').trim().toUpperCase(),
+      (payload.buyer_pan || '').trim().toUpperCase(),
+      (payload.buyer_phone || '').trim(),
+      (payload.order_no || '').trim(),
+      (payload.order_date || '').trim(),
+      (payload.delivery_challan_no || '').trim(),
+      (payload.delivery_challan_date || '').trim(),
+      taxType,
+      calc.total_taxable,
+      calc.total_cgst,
+      calc.total_sgst,
+      calc.total_igst,
+      calc.total_gst,
+      calc.grand_total,
+      calc.amount_in_words,
+      calc.cgst_in_words,
+      calc.sgst_in_words,
+      calc.igst_in_words,
+      (payload.notes || '').trim(),
+      paymentStatus,
+      invoiceId
+    );
+
+    const insertItem = db.prepare(`
+      INSERT INTO invoice_items (
+        invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
+        quantity, rate, discount_type, discount_value, discount_per_unit,
+        discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
+        igst_amount, unit, final_amount
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const item of calc.items) {
+      const inserted = insertItem.run(
+        invoiceId, item.serial_no, item.product_id, item.product_name, item.hsn_code,
+        item.gst_rate, item.quantity, item.rate, item.discount_type, item.discount_value,
+        item.discount_per_unit, item.discounted_rate, item.taxable_amount, item.gst_amount,
+        item.cgst_amount, item.sgst_amount, item.igst_amount, item.unit, item.final_amount
+      );
+      if (item.product_id) {
+        allocateStockFEFO({
+          invoiceId,
+          invoiceItemId: Number(inserted.lastInsertRowid),
+          productId: item.product_id,
+          productName: item.product_name,
+          quantityNeeded: item.quantity,
+          invoiceDate,
+          userId: user.id,
+          userName: user.name,
+        });
+      }
+    }
+
+    writeAuditLog(user.id, user.name, 'INVOICE_EDITED', 'invoice', invoiceId, {
+      invoice_number: current.invoice_number,
+      revision_number: revisionNumber,
+      reason: reason.trim(),
+      previous_grand_total: current.grand_total,
+      new_grand_total: calc.grand_total,
+      previous_item_count: previousInvoice.items.length,
+      new_item_count: calc.items.length,
+    });
+  });
+
+  tx();
+  const updated = hydrateInvoice(invoiceId)!;
+  try {
+    const pdfBuffer = await generateInvoicePdfBuffer(updated);
+    db.prepare(`
+      INSERT INTO invoice_documents (invoice_id, filename, mime_type, pdf_data, generated_at)
+      VALUES (?, ?, 'application/pdf', ?, datetime('now'))
+      ON CONFLICT(invoice_id) DO UPDATE SET
+        filename = excluded.filename,
+        pdf_data = excluded.pdf_data,
+        generated_at = datetime('now')
+    `).run(invoiceId, `Solanki_Tax_Invoice_${updated.invoice_number}.pdf`, pdfBuffer);
+  } catch (pdfError) {
+    console.error('[Invoice PDF] Invoice edit saved; updated PDF will be generated on download.', pdfError);
+  }
+  return hydrateInvoice(invoiceId)!;
 }
 
 export async function cancelInvoice(
