@@ -30,6 +30,26 @@ export const InvoicePrintView: React.FC<Props> = ({ invoice }) => {
     .filter((s) => s && s.trim())
     .join(', ');
 
+  const gstSummaryRows = Array.from(items.reduce((groups, item) => {
+    const key = `${item.hsn_code || 'N.A.'}|${Number(item.gst_rate) || 0}`;
+    const group = groups.get(key) || {
+      hsn: item.hsn_code || 'N.A.',
+      rate: Number(item.gst_rate) || 0,
+      taxable: 0,
+      cgst: 0,
+      sgst: 0,
+      igst: 0,
+      totalTax: 0,
+    };
+    group.taxable += Number(item.taxable_amount) || 0;
+    group.cgst += Number(item.cgst_amount) || 0;
+    group.sgst += Number(item.sgst_amount) || 0;
+    group.igst += Number(item.igst_amount) || 0;
+    group.totalTax += Number(item.gst_amount) || 0;
+    groups.set(key, group);
+    return groups;
+  }, new Map<string, { hsn: string; rate: number; taxable: number; cgst: number; sgst: number; igst: number; totalTax: number }>()).values());
+
   return (
     <div className="print-only-container bg-white text-black mx-auto relative select-text" style={{ width: '210mm', minHeight: '280mm', padding: '10mm 10mm', fontFamily: 'Arial, Helvetica, sans-serif' }}>
       {(invoice.status === 'CANCELLED' || invoice.status === 'DRAFT') && (
@@ -233,6 +253,68 @@ export const InvoicePrintView: React.FC<Props> = ({ invoice }) => {
               </div>
               <div className="col-span-2 px-1.5 py-1 text-right font-mono">{fmtMoney(invoice.total_igst)}</div>
             </div>
+          )}
+        </div>
+
+        {/* HSN/SAC-wise GST Summary */}
+        <div className="border-b border-black">
+          <div className="px-2 py-1 text-[10px] font-bold">HSN/SAC-wise GST Summary</div>
+          {invoice.tax_type === 'INTRA_STATE' ? (
+            <table className="w-full border-collapse text-[9px] tabular-nums">
+              <thead><tr className="border-y border-black font-bold">
+                <th className="px-1 py-1 text-left">HSN/SAC</th>
+                <th className="px-1 py-1 text-right">Taxable Value</th>
+                <th className="px-1 py-1 text-right">CGST Rate</th>
+                <th className="px-1 py-1 text-right">CGST Amount</th>
+                <th className="px-1 py-1 text-right">SGST Rate</th>
+                <th className="px-1 py-1 text-right">SGST Amount</th>
+                <th className="px-1 py-1 text-right">Total Tax</th>
+              </tr></thead>
+              <tbody>
+                {gstSummaryRows.map((row, index) => <tr key={index} className="border-b border-black">
+                  <td className="px-1 py-1">{row.hsn}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.taxable))}</td>
+                  <td className="px-1 py-1 text-right">{formatCompactNumber(row.rate / 2)}%</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.cgst))}</td>
+                  <td className="px-1 py-1 text-right">{formatCompactNumber(row.rate / 2)}%</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.sgst))}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.totalTax))}</td>
+                </tr>)}
+                <tr className="font-bold">
+                  <td className="px-1 py-1">Total</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(invoice.total_taxable)}</td>
+                  <td></td><td className="px-1 py-1 text-right">{fmtMoney(invoice.total_cgst)}</td>
+                  <td></td><td className="px-1 py-1 text-right">{fmtMoney(invoice.total_sgst)}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(invoice.total_gst)}</td>
+                </tr>
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full border-collapse text-[9px] tabular-nums">
+              <thead><tr className="border-y border-black font-bold">
+                <th className="px-1 py-1 text-left">HSN/SAC</th>
+                <th className="px-1 py-1 text-right">Taxable Value</th>
+                <th className="px-1 py-1 text-right">IGST Rate</th>
+                <th className="px-1 py-1 text-right">IGST Amount</th>
+                <th className="px-1 py-1 text-right">Total Tax Amount</th>
+              </tr></thead>
+              <tbody>
+                {gstSummaryRows.map((row, index) => <tr key={index} className="border-b border-black">
+                  <td className="px-1 py-1">{row.hsn}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.taxable))}</td>
+                  <td className="px-1 py-1 text-right">{formatCompactNumber(row.rate)}%</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.igst))}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(round2(row.totalTax))}</td>
+                </tr>)}
+                <tr className="font-bold">
+                  <td className="px-1 py-1">Total</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(invoice.total_taxable)}</td>
+                  <td></td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(invoice.total_igst)}</td>
+                  <td className="px-1 py-1 text-right">{fmtMoney(invoice.total_gst)}</td>
+                </tr>
+              </tbody>
+            </table>
           )}
         </div>
 
