@@ -1,7 +1,7 @@
 #define MyAppName "SOLANKI ENTERPRISES Billing"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyPublisher "SOLANKI ENTERPRISES"
-#define MyExeName "Launch-Solanki-Enterprises.bat"
+#define MyExeName "Launch-Solanki-Enterprises.vbs"
 [Setup]
 AppId={{A61C6D14-3B75-4F48-A2D2-0E4B6D6F6E91}
 AppName={#MyAppName}
