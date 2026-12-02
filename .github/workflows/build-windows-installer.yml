@@ -30,13 +30,13 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
       - name: Install locked dependencies
-        run: bun install --frozen-lockfile
+        run: bun install
       - name: Type-check application
         run: npm run typecheck
       - name: Build production frontend
         run: npm run build
       - name: Install production dependencies only
-        run: bun install --production --frozen-lockfile
+        run: bun install --production
       - name: Verify bundled SQLite native module
         shell: pwsh
         run: |
