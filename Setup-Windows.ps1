@@ -20,9 +20,14 @@ if ($major -lt 22 -or ($major -eq 22 -and $minor -lt 12)) {
 }
 Write-Host "Node.js $nodeVersion detected." -ForegroundColor Green
 
-Write-Host "Installing application dependencies..."
-& npm.cmd install
-if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE." }
+$lockFile = Join-Path $PSScriptRoot 'package-lock.json'
+if (-not (Test-Path -LiteralPath $lockFile)) {
+    throw "package-lock.json was not found. Please use the complete application release package."
+}
+
+Write-Host "Installing exact locked dependencies (including approved native build steps)..."
+& npm.cmd ci
+if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE." }
 
 Write-Host "Checking TypeScript..."
 & npm.cmd run typecheck
