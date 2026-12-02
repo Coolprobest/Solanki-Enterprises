@@ -3,6 +3,12 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true,
+    "esbuild@0.28.2": true,
+    "protobufjs@7.6.6": true,
+    "@google/genai": false
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
