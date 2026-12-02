@@ -1,5 +1,18 @@
 name: Build Windows Installer
 on:
+  push:
+    branches:
+      - phase-1-local-backend-migration
+    paths:
+      - 'installer/**'
+      - '.github/workflows/build-windows-installer.yml'
+      - 'package.json'
+      - 'bun.lock'
+      - 'server.ts'
+      - 'server/**'
+      - 'src/shared/**'
+      - 'src/assets/**'
+      - 'src/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,6 +46,14 @@ jobs:
       - name: Prepare self-contained application payload
         shell: pwsh
         run: ./installer/Build-Installer.ps1
+      - name: Verify packaged Node.js and SQLite runtime
+        shell: pwsh
+        run: |
+          Push-Location installer\payload\app
+          try {
+            .\node.exe -e "const Database = require('better-sqlite3'); const db = new Database(':memory:'); console.log(db.prepare('SELECT 1 AS ok').get()); db.close();"
+          } finally { Pop-Location }
+
       - name: Compile Windows installer
         shell: pwsh
         run: |
