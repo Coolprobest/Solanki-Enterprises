@@ -770,27 +770,45 @@ apiRouter.get('/products', requireAuth, (req, res) => {
     const category = String(req.query.category || '').trim();
     const includeInactive = req.query.includeInactive === 'true';
 
-    let sql = 'SELECT * FROM products WHERE 1=1';
-    const params: any[] = [];
-    if (!includeInactive) sql += ' AND is_active = 1';
+    const todayIST = getTodayIST();
+    let sql = `
+      SELECT p.*,
+        COALESCE(s.available_stock, 0) AS available_stock,
+        COALESCE(s.expired_stock, 0) AS expired_stock,
+        COALESCE(s.total_stock, 0) AS total_stock,
+        s.nearest_expiry,
+        COALESCE(s.active_batch_count, 0) AS active_batch_count
+      FROM products p
+      LEFT JOIN (
+        SELECT product_id,
+          SUM(CASE WHEN qty_remaining > 0 AND status = 'ACTIVE'
+            AND (expiry_date IS NULL OR expiry_date = '' OR expiry_date >= ?) THEN qty_remaining ELSE 0 END) AS available_stock,
+          SUM(CASE WHEN qty_remaining > 0 AND (status = 'EXPIRED' OR (expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date < ?))
+            THEN qty_remaining ELSE 0 END) AS expired_stock,
+          SUM(CASE WHEN qty_remaining > 0 THEN qty_remaining ELSE 0 END) AS total_stock,
+          MIN(CASE WHEN qty_remaining > 0 AND status = 'ACTIVE'
+            AND expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date >= ? THEN expiry_date END) AS nearest_expiry,
+          SUM(CASE WHEN qty_remaining > 0 AND status = 'ACTIVE'
+            AND (expiry_date IS NULL OR expiry_date = '' OR expiry_date >= ?) THEN 1 ELSE 0 END) AS active_batch_count
+        FROM inventory_batches
+        GROUP BY product_id
+      ) s ON s.product_id = p.id
+      WHERE 1=1
+    `;
+    const params: any[] = [todayIST, todayIST, todayIST, todayIST];
+    if (!includeInactive) sql += ' AND p.is_active = 1';
     if (search) {
       const like = `%${search}%`;
-      sql += ' AND (name LIKE ? OR hsn_code LIKE ? OR description LIKE ?)';
-      params.push(like, like, like);
+      sql += ' AND (p.name LIKE ? OR p.hsn_code LIKE ? OR p.description LIKE ? OR p.master_code LIKE ? OR p.supplier_code LIKE ? OR p.packing_code LIKE ? OR p.cas_number LIKE ? OR p.purity LIKE ? OR p.grade LIKE ? OR p.packing LIKE ?)';
+      params.push(like, like, like, like, like, like, like, like, like, like);
     }
     if (category && category !== 'ALL') {
-      sql += ' AND category = ?';
+      sql += ' AND p.category = ?';
       params.push(category);
     }
-    sql += ' ORDER BY name COLLATE NOCASE ASC';
+    sql += ' ORDER BY p.name COLLATE NOCASE ASC, p.packing COLLATE NOCASE ASC';
 
-    const rows = db.prepare(sql).all(...params) as any[];
-    const todayIST = getTodayIST();
-    const products = rows.map((p) => ({
-      ...p,
-      ...getProductStockSummary(p.id, todayIST),
-    }));
-
+    const products = db.prepare(sql).all(...params) as any[];
     res.json({ products });
   } catch (err) {
     handleError(res, err, 'Failed to fetch products.');
@@ -1048,6 +1066,97 @@ apiRouter.post(
     }
   }
 );
+
+apiRouter.post('/products/import-master', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
+  try {
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    if (rows.length !== 8562) {
+      res.status(400).json({ error: `Expected 8,562 master-list entries; received ${rows.length}.` });
+      return;
+    }
+
+    const seen = new Set<string>();
+    const valid: any[] = [];
+    const errors: string[] = [];
+    rows.forEach((r: any, index: number) => {
+      const masterCode = String(r.master_code || '').trim();
+      const name = String(r.name || '').trim();
+      const gst = Number(r.gst_rate);
+      const rawPrice = String(r.reference_price ?? '').trim();
+      const isPor = rawPrice.toUpperCase() === 'POR' || rawPrice === '';
+      const price = isPor ? null : Number(rawPrice.replace(/,/g, ''));
+      if (!masterCode || !name) errors.push(`Row ${index + 1}: missing 10 Digit Code or product name.`);
+      else if (seen.has(masterCode)) errors.push(`Row ${index + 1}: duplicate 10 Digit Code ${masterCode}.`);
+      else if (!Number.isFinite(gst) || gst < 0 || gst > 28) errors.push(`Row ${index + 1}: invalid GST percentage.`);
+      else if (!isPor && (!Number.isFinite(price) || price! < 0)) errors.push(`Row ${index + 1}: invalid reference price.`);
+      else {
+        seen.add(masterCode);
+        valid.push({
+          masterCode, name,
+          purity: String(r.purity || '').trim(),
+          grade: String(r.grade || '').trim(),
+          cas: String(r.cas_number || '').trim(),
+          supplierCode: String(r.supplier_code || '').trim(),
+          packingCode: String(r.packing_code || '').trim(),
+          packing: String(r.packing || '').trim(),
+          hsn: String(r.hsn_code || '').trim(),
+          gst, price, isPor,
+        });
+      }
+    });
+    if (errors.length) {
+      res.status(400).json({ error: `Import aborted: ${errors.length} invalid row(s). ${errors.slice(0, 8).join(' ')}` });
+      return;
+    }
+
+    const todayIST = getTodayIST();
+    const existingCodes = new Set(
+      (db.prepare("SELECT master_code FROM products WHERE master_code IS NOT NULL AND master_code != ''").all() as Array<{ master_code: string }>).map((r) => r.master_code)
+    );
+    const insertProduct = db.prepare(`
+      INSERT INTO products (
+        name, description, category, hsn_code, gst_rate, unit, selling_price, purchase_price,
+        min_stock_threshold, batch_tracking, expiry_tracking, is_active,
+        master_code, supplier_code, packing_code, cas_number, purity, grade, packing,
+        reference_price, reference_price_is_por, stock_provisional
+      ) VALUES (?, ?, 'Laboratory Chemicals', ?, ?, 'Pack', ?, 0, 0, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `);
+    const insertedIds: number[] = [];
+    let skipped = 0;
+    const tx = db.transaction(() => {
+      for (const r of valid) {
+        if (existingCodes.has(r.masterCode)) { skipped++; continue; }
+        const description = [
+          r.purity ? `Purity: ${r.purity}` : '',
+          r.grade ? `Grade: ${r.grade}` : '',
+          r.cas ? `CAS: ${r.cas}` : '',
+          r.packing ? `Packing: ${r.packing}` : '',
+        ].filter(Boolean).join(' | ');
+        const info = insertProduct.run(
+          r.name, description, r.hsn, r.gst, r.price ?? 0,
+          r.masterCode, r.supplierCode, r.packingCode, r.cas, r.purity, r.grade, r.packing,
+          r.price, r.isPor ? 1 : 0
+        );
+        const productId = Number(info.lastInsertRowid);
+        createBatchFromPurchase({
+          productId, batchNumber: 'PROVISIONAL-APRIL-INVENTORY', purchaseDate: todayIST,
+          quantity: 500, purchasePrice: 0, supplierRef: 'Provisional master-list opening balance',
+          movementType: 'OPENING_STOCK', userId: req.user!.id, userName: req.user!.name,
+          reason: 'Temporary 500-pack opening balance pending April physical inventory',
+        });
+        insertedIds.push(productId);
+      }
+      writeAuditLog(req.user!.id, req.user!.name, 'PRODUCT_MASTER_IMPORTED', 'product', 'LOBA-2026-2027', {
+        received: rows.length, inserted: insertedIds.length, skippedExistingMasterCodes: skipped,
+        openingStockPerNewVariant: 500, stockStatus: 'PROVISIONAL_APRIL_INVENTORY',
+      });
+    });
+    tx();
+    res.status(201).json({ received: rows.length, imported: insertedIds.length, skipped });
+  } catch (err) {
+    handleError(res, err, 'Failed to import product master list.');
+  }
+});
 
 apiRouter.post('/products/import', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
   try {
