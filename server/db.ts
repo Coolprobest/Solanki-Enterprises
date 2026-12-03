@@ -415,7 +415,7 @@ export function initializeDatabase(): void {
   const insertCat = db.prepare('INSERT OR IGNORE INTO product_categories (name) VALUES (?)');
   for (const cat of defaultCategories) insertCat.run(cat);
 
-  const defaultUnits = ['Kg', 'Gm', 'Litre', 'Lit', 'ml', 'Pieces', 'Bottles', 'Packs', 'Boxes', 'Drum'];
+  const defaultUnits = ['Kg', 'Gm', 'Litre', 'Lit', 'ml', 'Pieces', 'Bottles', 'Packs', 'Pack', 'Boxes', 'Drum'];
   const insertUnit = db.prepare('INSERT OR IGNORE INTO product_units (name) VALUES (?)');
   for (const unit of defaultUnits) insertUnit.run(unit);
 }
