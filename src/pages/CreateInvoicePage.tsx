@@ -274,17 +274,16 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
       const vh = window.innerHeight;
       const menuWidth = Math.min(Math.max(rect.width, 340), vw - 24);
       const left = Math.min(Math.max(12, rect.left), vw - menuWidth - 12);
-      const menuHeight = Math.min(menu.offsetHeight || 260, 290);
-      const spaceBelow = vh - rect.bottom - 12;
-      const spaceAbove = rect.top - 12;
-      const top =
-        spaceBelow < Math.min(200, menuHeight) && spaceAbove > spaceBelow
-          ? Math.max(12, rect.top - menuHeight - 4)
-          : Math.min(vh - menuHeight - 12, rect.bottom + 4);
+      // Keep the search field visible: always open the menu below it.
+      const top = Math.min(vh - 120, rect.bottom + 6);
+      const availableBelow = Math.max(120, vh - top - 12);
+      const options = menu.querySelector<HTMLElement>('[data-product-options]');
 
       menu.style.left = `${Math.round(left)}px`;
       menu.style.top = `${Math.round(top)}px`;
       menu.style.width = `${Math.round(menuWidth)}px`;
+      menu.style.maxHeight = `${Math.round(availableBelow)}px`;
+      if (options) options.style.maxHeight = `${Math.max(72, Math.min(256, availableBelow - 38))}px`;
     };
 
     positionMenu();
@@ -1391,7 +1390,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                   : 'No matching catalog product. Keep typing to enter a custom line item.'}
               </div>
             ) : (
-              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+              <div data-product-options className="overflow-y-auto divide-y divide-slate-100">
                 {activeSuggestions.map((p, sIdx) => {
                   const isSelected = items[activeProductRow]?.product_id === p.id;
                   const isHighlighted = sIdx === highlightedProductIdx;
@@ -1404,7 +1403,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                         e.preventDefault();
                         selectProductForRow(activeProductRow, p);
                       }}
-                      className={`w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition-colors ${
+                      className={`w-full text-left px-3 py-2 flex items-start justify-between gap-3 transition-colors ${
                         isHighlighted ? 'bg-blue-50' : 'hover:bg-slate-50'
                       }`}
                     >
@@ -1413,8 +1412,8 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                           {isSelected && <Check className="w-3.5 h-3.5 text-blue-700" />}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-xs font-medium text-slate-900 truncate">{p.name} {p.packing ? `· ${p.packing}` : ''}</div>
-                          <div className="text-[11px] text-slate-500 font-mono truncate">
+                          <div className="text-xs font-medium text-slate-900 whitespace-normal break-words">{p.name} {p.packing ? `· ${p.packing}` : ''}</div>
+                          <div className="text-[11px] text-slate-500 font-mono whitespace-normal break-words">
                             Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
                           </div>
                         </div>
