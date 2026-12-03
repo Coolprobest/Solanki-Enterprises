@@ -247,6 +247,13 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
           !q ||
           p.name.toLowerCase().includes(q) ||
           p.hsn_code.toLowerCase().includes(q) ||
+          (p.master_code || '').toLowerCase().includes(q) ||
+          (p.supplier_code || '').toLowerCase().includes(q) ||
+          (p.packing_code || '').toLowerCase().includes(q) ||
+          (p.cas_number || '').toLowerCase().includes(q) ||
+          (p.packing || '').toLowerCase().includes(q) ||
+          (p.grade || '').toLowerCase().includes(q) ||
+          (p.purity || '').toLowerCase().includes(q) ||
           (p.category || '').toLowerCase().includes(q)
       )
       .slice(0, 100);
@@ -354,10 +361,10 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   const selectProductForRow = (idx: number, p: Product) => {
     updateItem(idx, {
       product_id: p.id,
-      product_name: p.name,
+      product_name: p.packing ? `${p.name} (${p.packing})` : p.name,
       hsn_code: p.hsn_code,
       gst_rate: p.gst_rate,
-      rate: p.selling_price,
+      rate: p.reference_price ?? p.selling_price,
       unit: p.unit,
     });
     setActiveProductRow(null);
@@ -1406,9 +1413,9 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                           {isSelected && <Check className="w-3.5 h-3.5 text-blue-700" />}
                         </div>
                         <div className="min-w-0">
-                          <div className="text-xs font-medium text-slate-900 truncate">{p.name}</div>
+                          <div className="text-xs font-medium text-slate-900 truncate">{p.name} {p.packing ? `· ${p.packing}` : ''}</div>
                           <div className="text-[11px] text-slate-500 font-mono truncate">
-                            HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · {formatINR(p.selling_price)}/{p.unit}
+                            Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
                           </div>
                         </div>
                       </div>
