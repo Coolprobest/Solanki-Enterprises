@@ -20,6 +20,8 @@ interface ImportModalProps {
   validateRow: (row: Record<string, any>, existingKeys: Set<string>, seenKeys: Set<string>) => string[];
   onCommit: (rows: Record<string, any>[]) => Promise<void>;
   onClose: () => void;
+  headerRow?: number;
+  previewLimit?: number;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
@@ -33,6 +35,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   validateRow,
   onCommit,
   onClose,
+  headerRow = 0,
+  previewLimit = 30,
 }) => {
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [fileName, setFileName] = useState<string>('');
@@ -58,7 +62,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = await parseSpreadsheetFile(file);
+      const parsed = await parseSpreadsheetFile(file, headerRow);
       // Map headers flexibly by column label or key
       const normalized = parsed.map((raw) => {
         const obj: Record<string, any> = {};
@@ -180,6 +184,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 )}
               </div>
 
+              {rows.length > previewLimit && <p className="text-xs text-slate-500">Showing first {previewLimit} rows for preview. Validation covers all {rows.length} rows.</p>}
               <div className="border border-slate-200 rounded-md overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -196,7 +201,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {rows.map((row, idx) => {
+                    {rows.slice(0, previewLimit).map((row, idx) => {
                       const errs = validationResults[idx];
                       const hasErr = errs.length > 0;
                       return (
