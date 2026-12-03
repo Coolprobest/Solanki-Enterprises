@@ -360,7 +360,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   const selectProductForRow = (idx: number, p: Product) => {
     updateItem(idx, {
       product_id: p.id,
-      product_name: p.packing ? `${p.name} (${p.packing})` : p.name,
+      product_name: [p.name, p.packing ? `(${p.packing})` : '', p.purity ? `Purity: ${p.purity}` : ''].filter(Boolean).join(' · '),
       hsn_code: p.hsn_code,
       gst_rate: p.gst_rate,
       rate: p.reference_price ?? p.selling_price,
