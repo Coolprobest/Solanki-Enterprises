@@ -337,6 +337,35 @@ export function initializeDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
   `);
 
+  // Phase 6 product master fields: preserve supplier identity, pack variants and reference pricing.
+  const productColumns = new Set(
+    (db.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>).map((column) => column.name)
+  );
+  const productMigrations: Array<[string, string]> = [
+    ['master_code', 'TEXT'],
+    ['supplier_code', 'TEXT'],
+    ['packing_code', 'TEXT'],
+    ['cas_number', 'TEXT'],
+    ['purity', 'TEXT'],
+    ['grade', 'TEXT'],
+    ['packing', 'TEXT'],
+    ['reference_price', 'REAL'],
+    ['reference_price_is_por', 'INTEGER NOT NULL DEFAULT 0'],
+    ['stock_provisional', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [column, definition] of productMigrations) {
+    if (!productColumns.has(column)) {
+      db.exec(`ALTER TABLE products ADD COLUMN ${column} ${definition}`);
+    }
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_products_master_code
+    ON products(master_code) WHERE master_code IS NOT NULL AND master_code != '';
+    CREATE INDEX IF NOT EXISTS idx_products_supplier_code ON products(supplier_code);
+    CREATE INDEX IF NOT EXISTS idx_products_cas_number ON products(cas_number);
+    CREATE INDEX IF NOT EXISTS idx_products_packing_code ON products(packing_code);
+  `);
+
   // Seed default Solanki Enterprises business settings if absent
   const existingSettings = db.prepare('SELECT id FROM business_settings WHERE id = 1').get();
   if (!existingSettings) {
