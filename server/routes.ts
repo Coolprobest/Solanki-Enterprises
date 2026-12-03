@@ -1119,7 +1119,7 @@ apiRouter.post('/products/import-master', requireAuth, requirePermission('canMan
         min_stock_threshold, batch_tracking, expiry_tracking, is_active,
         master_code, supplier_code, packing_code, cas_number, purity, grade, packing,
         reference_price, reference_price_is_por, stock_provisional
-      ) VALUES (?, ?, 'Laboratory Chemicals', ?, ?, 'Pack', ?, 0, 0, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ) VALUES (?, ?, 'Laboratory Chemicals', ?, ?, 'Pack', ?, 0, 5, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `);
     const insertedIds: number[] = [];
     let skipped = 0;
