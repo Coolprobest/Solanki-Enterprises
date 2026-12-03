@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - phase-1-local-backend-migration
+      - phase-6-product-master-import
     paths:
       - 'installer/**'
       - '.github/workflows/build-windows-installer.yml'
