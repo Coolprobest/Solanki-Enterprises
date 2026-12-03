@@ -28,17 +28,17 @@ const emptyProductForm = {
 };
 
 const PRODUCT_IMPORT_COLUMNS: ImportColumnDef[] = [
-  { key: 'name', label: 'Product Name', required: true, example: 'Benzene' },
-  { key: 'category', label: 'Category', example: 'Solvents' },
-  { key: 'hsn_code', label: 'HSN Code', example: '29022000' },
-  { key: 'gst_rate', label: 'GST %', required: true, example: '18' },
-  { key: 'unit', label: 'Unit', required: true, example: 'Lit' },
-  { key: 'selling_price', label: 'Selling Price', required: true, example: '170' },
-  { key: 'purchase_price', label: 'Purchase Price', example: '130' },
-  { key: 'min_stock_threshold', label: 'Min Stock', example: '10' },
-  { key: 'opening_stock', label: 'Opening Stock', example: '50' },
-  { key: 'batch_number', label: 'Batch Number', example: 'BNZ-2026-01' },
-  { key: 'expiry_date', label: 'Expiry Date', example: '2027-12-31' },
+  { key: 'name', label: 'Name', required: true, example: 'ACETONE' },
+  { key: 'purity', label: 'Purity', example: '99.5%' },
+  { key: 'grade', label: 'Grade', example: 'AR' },
+  { key: 'cas_number', label: 'CAS No.', example: '67-64-1' },
+  { key: 'supplier_code', label: 'Code', example: '00001' },
+  { key: 'packing_code', label: 'Packing Code', example: '0500M' },
+  { key: 'master_code', label: '10 Digit Code', required: true, example: '000010500M' },
+  { key: 'packing', label: 'Packing', required: true, example: '500 ml' },
+  { key: 'reference_price', label: 'Price (INR)', example: '250.00 or POR' },
+  { key: 'hsn_code', label: 'HSN CODE', example: '29141100' },
+  { key: 'gst_rate', label: 'GST%', required: true, example: '18' },
 ];
 
 export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
@@ -48,6 +48,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -204,10 +206,19 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
     }
   };
 
-  const existingNames = useMemo(
-    () => new Set(products.map((p) => p.name.trim().toLowerCase())),
+  const existingMasterCodes = useMemo(
+    () => new Set(products.map((p) => String(p.master_code || '').trim()).filter(Boolean)),
     [products]
   );
+
+  const totalPages = Math.max(1, Math.ceil(products.length / pageSize));
+  const visibleProducts = useMemo(
+    () => products.slice((page - 1) * pageSize, page * pageSize),
+    [products, page]
+  );
+
+  useEffect(() => { setPage(1); }, [search, categoryFilter]);
+  useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
 
   const handleExport = () => {
     const rows = products.map((p) => ({
@@ -244,7 +255,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
             >
               <Upload className="w-3.5 h-3.5" />
-              Import Excel/CSV
+              Import LOBA Master List
             </button>
           )}
           <button
@@ -277,7 +288,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by product name or HSN code..."
+            placeholder="Search name, 10-digit code, supplier code, CAS, grade or packing..."
             className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
           />
         </div>
@@ -302,12 +313,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
           <table className="w-full text-xs border-collapse">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
-                <th className="py-2.5 px-4 text-left font-medium">Product Name</th>
+                <th className="py-2.5 px-4 text-left font-medium">Product / Variant</th>
                 <th className="py-2.5 px-3 text-left font-medium">Category</th>
                 <th className="py-2.5 px-3 text-left font-medium">HSN</th>
                 <th className="py-2.5 px-3 text-right font-medium">GST %</th>
-                <th className="py-2.5 px-3 text-right font-medium">Purchase Rate</th>
-                <th className="py-2.5 px-3 text-right font-medium">Selling Rate</th>
+                <th className="py-2.5 px-3 text-right font-medium">Reference Price</th>
+                <th className="py-2.5 px-3 text-right font-medium">Default Rate</th>
                 <th className="py-2.5 px-3 text-right font-medium">Available Stock</th>
                 <th className="py-2.5 px-3 text-left font-medium">Nearest Expiry</th>
                 <th className="py-2.5 px-4 text-right font-medium">Actions</th>
@@ -327,23 +338,24 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                   </td>
                 </tr>
               ) : (
-                products.map((p) => {
+                visibleProducts.map((p) => {
                   const isLow = p.available_stock <= p.min_stock_threshold;
                   return (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4">
                         <div className="font-medium text-slate-900">{p.name}</div>
-                        {p.description && (
-                          <div className="text-[11px] text-slate-500 truncate max-w-[220px]">
-                            {p.description}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-500">
+                          {p.packing || '—'} · {p.purity || ''} {p.grade || ''}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-slate-600">{p.category}</td>
                       <td className="py-2.5 px-3 font-mono text-slate-700">{p.hsn_code || '—'}</td>
                       <td className="py-2.5 px-3 text-right font-mono">{p.gst_rate}%</td>
                       <td className="py-2.5 px-3 text-right font-mono text-slate-600">
-                        {formatINR(p.purchase_price)}
+                        {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900">
                         {formatINR(p.selling_price)}/{p.unit}
@@ -397,6 +409,16 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
               )}
             </tbody>
           </table>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 text-xs text-slate-600">
+          <span>Showing {products.length === 0 ? 0 : (page - 1) * pageSize + 1}–{Math.min(page * pageSize, products.length)} of {products.length.toLocaleString()} products · 50 per page</span>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={page <= 1} onClick={() => setPage(1)} className="px-2.5 py-1.5 border border-slate-300 rounded disabled:opacity-40">First</button>
+            <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 border border-slate-300 rounded disabled:opacity-40">Previous</button>
+            <span className="font-mono">Page {page} / {totalPages}</span>
+            <button type="button" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1.5 border border-slate-300 rounded disabled:opacity-40">Next</button>
+            <button type="button" disabled={page >= totalPages} onClick={() => setPage(totalPages)} className="px-2.5 py-1.5 border border-slate-300 rounded disabled:opacity-40">Last</button>
+          </div>
         </div>
       </div>
 
@@ -988,32 +1010,37 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
       {/* Import Products Modal */}
       <ImportModal
         open={importOpen}
-        title="Import Products & Opening Stock from Excel / CSV"
-        description="Upload products with HSN, GST %, rates, and optional opening stock, batch number, and expiry date."
+        title="Import LOBA Master Product List"
+        description="Upload the original LOBA workbook. All 8,562 product/packing variants are imported; each new variant receives 500 provisional packs pending April physical inventory. Reference prices remain separate from editable invoice rates."
         columns={PRODUCT_IMPORT_COLUMNS}
-        existingKeys={existingNames}
-        uniqueFieldKey="name"
-        templateFilename="Solanki_Products_Template.xlsx"
+        existingKeys={existingMasterCodes}
+        uniqueFieldKey="master_code"
+        templateFilename="Solanki_LOBA_Master_Template.xlsx"
+        headerRow={1}
+        previewLimit={30}
         validateRow={(row, existing, seen) => {
           const errs: string[] = [];
           const name = String(row.name || '').trim();
-          const gst = Number(row.gst_rate ?? 18);
-          const sp = Number(row.selling_price ?? 0);
-          const stock = Number(row.opening_stock ?? 0);
-          if (!name) errs.push('Product Name required.');
-          else if (existing.has(name.toLowerCase())) errs.push('Already exists in catalog.');
-          else if (seen.has(name.toLowerCase())) errs.push('Duplicate row in file.');
+          const code = String(row.master_code || '').trim();
+          const gst = Number(row.gst_rate);
+          const priceText = String(row.reference_price ?? '').trim();
+          const isPor = priceText.toUpperCase() === 'POR' || priceText === '';
+          const price = Number(priceText.replace(/,/g, ''));
+          if (!name) errs.push('Product name required.');
+          if (!code) errs.push('10 Digit Code required.');
+          else if (existing.has(code)) errs.push('This master code is already imported.');
+          else if (seen.has(code)) errs.push('Duplicate 10 Digit Code in file.');
+          if (!String(row.packing || '').trim()) errs.push('Packing is required.');
           if (!Number.isFinite(gst) || gst < 0 || gst > 28) errs.push('Invalid GST %.');
-          if (!Number.isFinite(sp) || sp < 0) errs.push('Invalid selling price.');
-          if (!Number.isFinite(stock) || stock < 0) errs.push('Negative opening stock.');
+          if (!isPor && (!Number.isFinite(price) || price < 0)) errs.push('Invalid reference price or POR.');
           return errs;
         }}
         onCommit={async (rows) => {
-          const res = await apiRequest<{ imported: number }>('/products/import', {
+          const res = await apiRequest<{ imported: number; skipped: number }>('/products/import-master', {
             method: 'POST',
             body: { rows },
           });
-          notify('success', `Successfully imported ${res.imported} product(s).`);
+          notify('success', `Imported ${res.imported.toLocaleString()} variants; ${res.skipped.toLocaleString()} existing master codes left unchanged.`);
           loadMeta();
           loadProducts();
         }}
