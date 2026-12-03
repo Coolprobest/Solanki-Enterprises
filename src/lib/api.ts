@@ -213,7 +213,7 @@ function parseCsvText(text: string): string[][] {
   return rows.filter((r) => r.some((cell) => cell !== ''));
 }
 
-export async function parseSpreadsheetFile(file: File): Promise<Record<string, any>[]> {
+export async function parseSpreadsheetFile(file: File, headerRow = 0): Promise<Record<string, any>[]> {
   const lower = file.name.toLowerCase();
   let grid: any[][];
 
@@ -224,6 +224,8 @@ export async function parseSpreadsheetFile(file: File): Promise<Record<string, a
     grid = await readSheet(file);
   }
 
+  if (headerRow < 0 || headerRow >= grid.length - 1) return [];
+  grid = grid.slice(headerRow);
   if (grid.length < 2) return [];
   const headers = grid[0].map((h) => String(h ?? '').trim());
   const out: Record<string, any>[] = [];
