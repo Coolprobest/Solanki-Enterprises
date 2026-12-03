@@ -1414,7 +1414,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-slate-900 whitespace-normal break-words">{p.name} {p.packing ? `· ${p.packing}` : ''}</div>
                           <div className="text-[11px] text-slate-500 font-mono whitespace-normal break-words">
-                            Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
+                            Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'} · Purity {p.purity || '—'} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
                           </div>
                         </div>
                       </div>
