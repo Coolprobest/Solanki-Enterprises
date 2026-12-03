@@ -223,9 +223,17 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
   const handleExport = () => {
     const rows = products.map((p) => ({
       'Product Name': p.name,
+      Purity: p.purity || '',
+      Grade: p.grade || '',
+      'CAS No.': p.cas_number || '',
+      '10 Digit Code': p.master_code || '',
+      'Supplier Code': p.supplier_code || '',
+      'Packing Code': p.packing_code || '',
+      Packing: p.packing || '',
       Category: p.category,
       'HSN Code': p.hsn_code,
       'GST %': p.gst_rate,
+      'Reference Price': p.reference_price_is_por ? 'POR' : p.reference_price ?? '',
       Unit: p.unit,
       'Selling Price (INR)': p.selling_price,
       'Purchase Price (INR)': p.purchase_price,
@@ -372,6 +380,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                         >
                           {formatCompactNumber(p.available_stock)} {p.unit}
                         </span>
+                        {p.stock_provisional === 1 && (
+                          <div className="text-[10px] font-medium text-amber-700">Provisional · April count pending</div>
+                        )}
                         {p.expired_stock > 0 && (
                           <div className="text-[10px] text-red-600">
                             +{formatCompactNumber(p.expired_stock)} expired
@@ -691,6 +702,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                   <div className="text-base font-semibold font-mono text-emerald-700 mt-0.5">
                     {formatCompactNumber(detailData.product.available_stock)} {detailData.product.unit}
                   </div>
+                  {detailData.product.stock_provisional === 1 && (
+                    <div className="text-[10px] text-amber-700 mt-1">Provisional · April physical count pending</div>
+                  )}
                 </div>
                 <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
                   <div className="text-[11px] text-slate-500">Expired Stock</div>
