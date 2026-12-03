@@ -108,6 +108,16 @@ export interface Product {
   total_stock: number;
   nearest_expiry: string | null;
   active_batch_count: number;
+  master_code?: string | null;
+  supplier_code?: string | null;
+  packing_code?: string | null;
+  cas_number?: string | null;
+  purity?: string | null;
+  grade?: string | null;
+  packing?: string | null;
+  reference_price?: number | null;
+  reference_price_is_por?: number;
+  stock_provisional?: number;
 }
 
 export type DiscountType = 'PERCENT' | 'FIXED';
