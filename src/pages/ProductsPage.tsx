@@ -263,7 +263,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
             >
               <Upload className="w-3.5 h-3.5" />
-              Import LOBA Master List
+              Import
             </button>
           )}
           <button
