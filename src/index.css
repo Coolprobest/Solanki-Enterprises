@@ -50,3 +50,26 @@
     border: none !important;
   }
 }
+
+
+/* High-contrast text for all application pages; retain light navigation text. */
+@layer utilities {
+  main .text-slate-300,
+  main .text-slate-400,
+  main .text-slate-500,
+  main .text-slate-600,
+  main .text-slate-700,
+  main .text-slate-800,
+  header .text-slate-400,
+  header .text-slate-500,
+  header .text-slate-600,
+  header .text-slate-700 {
+    color: #111111 !important;
+  }
+
+  main input::placeholder,
+  main textarea::placeholder {
+    color: #333333 !important;
+    opacity: 1;
+  }
+}
