@@ -1024,12 +1024,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
       {/* Import Products Modal */}
       <ImportModal
         open={importOpen}
-        title="Import LOBA Master Product List"
-        description="Upload the original LOBA workbook. All 8,562 product/packing variants are imported; each new variant receives 500 provisional packs pending April physical inventory. Reference prices remain separate from editable invoice rates."
+        title="Import Master Product List"
+        description="Upload the master product workbook. All 8,562 product/packing variants are imported; each new variant receives 500 provisional packs pending April physical inventory. Reference prices remain separate from editable invoice rates."
         columns={PRODUCT_IMPORT_COLUMNS}
         existingKeys={existingMasterCodes}
         uniqueFieldKey="master_code"
-        templateFilename="Solanki_LOBA_Master_Template.xlsx"
+        templateFilename="Solanki_Master_Product_Template.xlsx"
         headerRow={1}
         previewLimit={30}
         validateRow={(row, existing, seen) => {
