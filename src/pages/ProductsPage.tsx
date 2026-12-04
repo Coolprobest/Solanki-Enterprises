@@ -1025,7 +1025,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
       <ImportModal
         open={importOpen}
         title="Import Master Product List"
-        description="Upload the master product workbook. All 8,562 product/packing variants are imported; each new variant receives 500 provisional packs pending April physical inventory. Reference prices remain separate from editable invoice rates."
+        description="Upload the master product workbook."
         columns={PRODUCT_IMPORT_COLUMNS}
         existingKeys={existingMasterCodes}
         uniqueFieldKey="master_code"
