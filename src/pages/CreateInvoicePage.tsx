@@ -1087,13 +1087,14 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
 
                       <td className="py-1.5 px-1.5">
                         <input
-                          type="text"
-                          value={Number(item.rate || 0).toFixed(2)}
-                          readOnly
-                          tabIndex={-1}
-                          title="Auto-filled from Products catalog (read-only)"
-                          className="w-full px-2 py-1.5 border border-slate-200 bg-slate-100/80 text-slate-600 rounded text-xs font-mono text-right cursor-not-allowed focus:outline-none"
-                        />
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={item.rate}
+                            onChange={(e) => updateItem(idx, { rate: Math.max(0, Number(e.target.value) || 0) })}
+                            title="Editable invoice rate; changes apply only to this invoice"
+                            className="w-full px-2 py-1.5 border border-slate-400 bg-white text-black rounded text-xs font-mono text-right focus:outline-none focus:border-blue-700"
+                          />
                       </td>
 
                       <td className="py-1.5 px-1.5">
