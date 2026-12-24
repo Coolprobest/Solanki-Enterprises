@@ -1,4 +1,4 @@
-import { parseRackPositions, formatRackPositions, preferRack, type RackPosition } from '../src/shared/stockRegister.ts';
+import { parseRackPositions, formatRackPositions, rackRange, preferRack, type RackPosition } from '../src/shared/stockRegister.ts';
 import { db, writeAuditLog } from './db.ts';
 import { getTodayIST, round2, roundQuantity } from '../src/shared/gst.ts';
 import type { ProductBatch } from '../src/shared/types.ts';
@@ -339,7 +339,8 @@ export function reverseInvoiceStockAllocations(params: {
 
   for (const alloc of allocations) {
     assertRestorableRack(alloc.batch_id);
-    const newQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
+    const current = db.prepare('SELECT qty_remaining FROM inventory_batches WHERE id = ?').get(alloc.batch_id) as { qty_remaining: number };
+    const newQty = roundQuantity(current.qty_remaining + alloc.quantity_allocated);
     const isExpired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
     const newStatus = isExpired ? 'EXPIRED' : 'ACTIVE';
 
@@ -402,7 +403,8 @@ export function reverseInvoiceStockAllocationsForEdit(params: {
 
   for (const alloc of allocations) {
     assertRestorableRack(alloc.batch_id);
-    const nextQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
+    const current = db.prepare('SELECT qty_remaining FROM inventory_batches WHERE id = ?').get(alloc.batch_id) as { qty_remaining: number };
+    const nextQty = roundQuantity(current.qty_remaining + alloc.quantity_allocated);
     const expired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
     db.prepare('UPDATE inventory_batches SET qty_remaining = ?, status = ? WHERE id = ?').run(
       nextQty,
@@ -563,4 +565,90 @@ export function adjustProductStock(params: {
   });
 
   tx();
+}
+
+/**
+ * Remove or relocate specific physical packs from a single rack. A transfer
+ * creates a new location record for the same pack and exhausts its old one,
+ * keeping historical invoice/ledger references and expiry/purchase metadata.
+ */
+export function moveNumberedRackStock(params: {
+  mode: 'out' | 'transfer';
+  productId: number;
+  rack: string;
+  batchIds: unknown;
+  destinationRack?: unknown;
+  startingNumber?: unknown;
+  reason: string;
+  userId: number;
+  userName: string;
+}): { quantity: number; source: string; destination: string | null } {
+  const { mode, productId, rack, batchIds } = params;
+  if (mode !== 'out' && mode !== 'transfer') rackError('Select stock out or transfer.');
+  if (!Number.isSafeInteger(productId) || productId < 1 || !rack.trim()) rackError('Select a product and source rack.');
+  if (!Array.isArray(batchIds) || batchIds.length < 1 || batchIds.length > 100000 ||
+      batchIds.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(batchIds).size !== batchIds.length) {
+    return rackError('Select one or more distinct numbered packs.');
+  }
+  if (params.reason.trim().length < 3 || params.reason.length > 1000) rackError('Enter a reason (3–1000 characters).');
+  const reason = params.reason.trim();
+  const quantity = batchIds.length;
+  let destination: RackPosition[] = [];
+  if (mode === 'transfer') {
+    if (typeof params.destinationRack !== 'string' || typeof params.startingNumber !== 'number') {
+      return rackError('Enter a destination rack and starting number.');
+    }
+    try {
+      destination = parseRackPositions(rackRange(params.destinationRack, params.startingNumber, quantity), quantity);
+    } catch (err: any) { return rackError(err.message); }
+    if (destination.some(p => p.rack.toUpperCase() === rack.toUpperCase())) rackError('Choose a different destination rack.');
+  }
+  return db.transaction(() => {
+    const fetchPack = db.prepare(`
+      SELECT b.* FROM inventory_batches b JOIN products p ON p.id = b.product_id
+      WHERE b.id = ? AND b.product_id = ? AND b.rack_name = ? COLLATE NOCASE
+        AND b.qty_remaining = 1 AND b.pack_number IS NOT NULL AND p.is_active=1
+    `);
+    const packs = batchIds.map(id => fetchPack.get(id, productId, rack) as any);
+    if (packs.some(p => !p)) rackError('One or more packs are no longer on this rack. Refresh the stock and try again.');
+    packs.sort((a,b) => a.pack_number - b.pack_number);
+    const occupied = db.prepare('SELECT id FROM inventory_batches WHERE rack_name = ? COLLATE NOCASE AND pack_number = ? AND qty_remaining > 0');
+    for (const pos of destination) {
+      if (occupied.get(pos.rack, pos.number)) rackError(`Rack position ${pos.rack} ${pos.number} is already occupied.`);
+    }
+    const source = formatRackPositions(packs.map(p => ({rack:p.rack_name,number:p.pack_number})));
+    const target = destination.length ? formatRackPositions(destination) : null;
+    const move = db.prepare(`
+      INSERT INTO stock_movements (product_id,batch_id,movement_type,quantity_change,reference_type,reference_id,reason,created_by,created_by_name)
+      VALUES (?,?,'ADJUSTMENT',?,?,?,?,?,?)
+    `);
+    const exhaust = db.prepare("UPDATE inventory_batches SET qty_remaining=0,status='EXHAUSTED' WHERE id=?");
+    const insert = db.prepare(`
+      INSERT INTO inventory_batches (product_id,batch_number,mfg_date,expiry_date,purchase_date,
+        qty_received,qty_remaining,purchase_price,supplier_ref,purchase_id,status,rack_name,pack_number)
+      VALUES (?,?,?,?,?,1,1,?,?,?,?,?,?)
+    `);
+    const mappings: Array<{from: string; to: string; from_batch_id: number; to_batch_id: number}> = [];
+    for (let i=0;i<packs.length;i++) {
+      const b=packs[i];
+      const from=`${b.rack_name} ${b.pack_number}`;
+      exhaust.run(b.id);
+      if (mode === 'transfer') {
+        const pos=destination[i];
+        const to=`${pos.rack} ${pos.number}`;
+        const newId=Number(insert.run(b.product_id,b.batch_number,b.mfg_date,b.expiry_date,b.purchase_date,
+          b.purchase_price,b.supplier_ref,b.purchase_id,
+          b.status==='EXPIRED'||(b.expiry_date&&b.expiry_date<getTodayIST())?'EXPIRED':'ACTIVE',pos.rack,pos.number).lastInsertRowid);
+        const detail=`Rack transfer ${from} → ${to}: ${reason}`;
+        move.run(productId,b.id,-1,'RACK_TRANSFER_OUT',b.id,detail,params.userId,params.userName);
+        move.run(productId,newId,1,'RACK_TRANSFER_IN',b.id,detail,params.userId,params.userName);
+        mappings.push({from,to,from_batch_id:b.id,to_batch_id:newId});
+      } else {
+        move.run(productId,b.id,-1,'RACK_STOCK_OUT',b.id,`Stock out from ${from}: ${reason}`,params.userId,params.userName);
+      }
+    }
+    writeAuditLog(params.userId,params.userName,mode==='transfer'?'RACK_STOCK_TRANSFER':'RACK_STOCK_OUT','product',productId,
+      {quantity,source,destination:target,reason,batch_ids:batchIds,mappings});
+    return {quantity,source,destination:target};
+  }).immediate();
 }

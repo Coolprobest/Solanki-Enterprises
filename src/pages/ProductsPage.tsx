@@ -1096,7 +1096,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
                       ) : (
                         detailData.movements.map((m: any) => (
                           <tr key={m.id}>
-                            <td className="py-2 px-3 font-medium">{m.movement_type.replace(/_/g, ' ')}</td>
+                            <td className="py-2 px-3 font-medium">{(String(m.reference_type || '').startsWith('RACK_') ? m.reference_type : m.movement_type).replace(/_/g, ' ')}</td>
                             <td className="py-2 px-3 font-mono text-slate-600">{m.rack_name ? `${m.rack_name} ${m.pack_number}` : m.batch_number || '—'}</td>
                             <td
                               className={`py-2 px-3 text-right font-mono font-semibold ${

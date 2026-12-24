@@ -1,4 +1,5 @@
 import { db, writeAuditLog } from './db.ts';
+import { requireAdminPassword } from './auth.ts';
 import { allocateStockFEFO, reverseInvoiceStockAllocations, reverseInvoiceStockAllocationsForEdit } from './inventory.ts';
 import { generateInvoicePdfBuffer } from './pdfGenerator.ts';
 import { calculateInvoiceTotals, determineTaxType, getTodayIST, round2 } from '../src/shared/gst.ts';
@@ -15,7 +16,7 @@ export function getBusinessSettings(): BusinessSettings {
 
 /**
  * Computes the next automatic invoice number strictly from invoice_number_registry.
- * Never reuses cancelled or deleted numbers. First number starts at starting_invoice_number (1).
+ * Retains issued/cancelled numbers; an explicitly deleted unissued bill releases its reservation.
  */
 export function getNextAutomaticInvoiceNumber(): number {
   const settings = getBusinessSettings();
@@ -441,7 +442,7 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
       targetInvoiceNumber = parsedNum;
     }
 
-    // Check permanent registry (prevents duplicate or reusing cancelled/deleted numbers)
+    // Check the registry (issued and cancelled numbers remain reserved)
     const regExists = db
       .prepare('SELECT invoice_number, status FROM invoice_number_registry WHERE invoice_number = ?')
       .get(targetInvoiceNumber) as { invoice_number: number; status: string } | undefined;
@@ -994,6 +995,97 @@ export async function cancelInvoice(
   }
 
   return hydrateInvoice(invoiceId)!;
+}
+
+/**
+ * Remove a bill created in error, but never issued, paid or reported.
+ * Ordinary cancellation remains the path for issued GST invoices.
+ * The administrator must re-enter their password and confirm the external facts.
+ */
+export function deleteUnissuedInvoice(
+  invoiceId: number,
+  reason: unknown,
+  confirmUnissued: unknown,
+  adminPassword: unknown,
+  user: UserProfile
+): { invoice_number: number; stock_restored: boolean } {
+  const reject = (message: string, statusCode: number): never => {
+    throw Object.assign(new Error(message), { statusCode });
+  };
+  if (user.role !== 'ADMIN') reject('Administrator privileges are required.', 403);
+  if (!Number.isSafeInteger(invoiceId) || invoiceId < 1) reject('Invalid invoice ID.', 400);
+  if (confirmUnissued !== true) {
+    reject('Confirm that the invoice was never issued, reported or paid before releasing its number.', 400);
+  }
+  if (typeof reason !== 'string' || reason.trim().length < 3 || reason.length > 1000) {
+    return reject('Enter a reason (3–1000 characters) for deleting this invoice.', 400);
+  }
+  const cleanReason = reason.trim();
+
+  // Password failures must persist independently of the stock/deletion transaction.
+  requireAdminPassword(user, adminPassword);
+
+  return db.transaction(() => {
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId) as any;
+    if (!inv) reject('Invoice not found.', 404);
+    if (!['FINALIZED', 'CANCELLED'].includes(inv.status)) {
+      reject('Only finalized or cancelled invoices can be removed using this action.', 400);
+    }
+
+    // Protect invoices with a payment, even if the recorded balance was later reset.
+    const paidPreviously = db.prepare(`
+      SELECT 1 FROM audit_logs
+      WHERE entity_type = 'invoice' AND entity_id = ? AND action = 'PAYMENT_UPDATED'
+        AND json_valid(details_json) AND CAST(json_extract(details_json, '$.amount_paid') AS REAL) > 0
+      LIMIT 1
+    `).get(String(invoiceId));
+    if (Number(inv.amount_paid) > 0 || paidPreviously) {
+      reject('An invoice with a recorded payment cannot have its bill number released. Use normal cancellation instead.', 409);
+    }
+
+    const registration = db.prepare('SELECT invoice_id, status FROM invoice_number_registry WHERE invoice_number = ?')
+      .get(inv.invoice_number) as { invoice_id: number | null; status: string } | undefined;
+    if (!registration || registration.invoice_id !== invoiceId ||
+      registration.status !== (inv.status === 'FINALIZED' ? 'ISSUED' : 'CANCELLED')) {
+      reject('The invoice number registry is inconsistent. No changes were made.', 409);
+    }
+
+    const active = db.prepare('SELECT COUNT(*) AS count FROM invoice_batch_allocations WHERE invoice_id = ? AND reversed = 0')
+      .get(invoiceId) as { count: number };
+    if (inv.status === 'CANCELLED' && active.count > 0) {
+      reject('This cancelled invoice has unreversed stock. No changes were made.', 409);
+    }
+
+    if (inv.status === 'FINALIZED') {
+      reverseInvoiceStockAllocations({
+        invoiceId,
+        invoiceNumber: inv.invoice_number,
+        reason: cleanReason,
+        userId: user.id,
+        userName: user.name,
+      });
+    }
+
+    // Audit and inventory movements remain, with the old invoice ID, even if
+    // its bill number is subsequently allocated to a different invoice.
+    writeAuditLog(user.id, user.name, 'UNISSUED_INVOICE_DELETED', 'invoice', invoiceId, {
+      invoice_number: inv.invoice_number,
+      invoice_date: inv.invoice_date,
+      buyer_name: inv.buyer_name,
+      grand_total: inv.grand_total,
+      previous_status: inv.status,
+      previous_cancel_reason: inv.cancel_reason,
+      reason: cleanReason,
+      confirmed_never_issued_reported_or_paid: true,
+      stock_allocations_reversed: active.count,
+    });
+    db.prepare('DELETE FROM invoice_batch_allocations WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoice_revisions WHERE invoice_id = ?').run(invoiceId);
+    db.prepare('DELETE FROM invoice_number_registry WHERE invoice_number = ? AND invoice_id = ?').run(inv.invoice_number, invoiceId);
+    // Invoice items and stored PDF cascade on invoice deletion.
+    db.prepare('DELETE FROM invoices WHERE id = ?').run(invoiceId);
+    return { invoice_number: Number(inv.invoice_number), stock_restored: active.count > 0 };
+  }).immediate();
 }
 
 export function updateInvoicePayment(

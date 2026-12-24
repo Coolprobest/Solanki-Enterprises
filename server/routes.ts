@@ -19,6 +19,7 @@ import {
 } from './auth.ts';
 import {
   adjustProductStock,
+  moveNumberedRackStock,
   createBatchFromPurchase,
   createNumberedStock,
   getRackPositions,
@@ -28,6 +29,7 @@ import {
 } from './inventory.ts';
 import {
   cancelInvoice,
+  deleteUnissuedInvoice,
   editFinalizedInvoice,
   finalizeInvoice,
   getBusinessSettings,
@@ -731,14 +733,49 @@ apiRouter.post('/customers/import', requireAuth, requirePermission('canManageCus
 
 apiRouter.get('/stock/racks', requireAuth, (_req, res) => {
   try {
-    const rows = db.prepare(`SELECT b.rack_name AS rack, b.pack_number AS number, b.product_id, b.qty_remaining,
+    const rows = db.prepare(`SELECT b.id AS batch_id, b.rack_name AS rack, b.pack_number AS number, b.product_id, b.qty_remaining,
       p.name, p.packing, p.grade, p.manufacturer, p.purity,
       CASE WHEN b.status='ACTIVE' AND (b.expiry_date IS NULL OR b.expiry_date='' OR b.expiry_date>=?) THEN 1 ELSE 0 END AS available
       FROM inventory_batches b JOIN products p ON p.id=b.product_id
       WHERE p.is_active=1 AND b.qty_remaining>0 AND b.rack_name IS NOT NULL
       ORDER BY b.rack_name COLLATE NOCASE,b.pack_number`).all(getTodayIST());
-    res.json({ packs: rows });
+    const racks = db.prepare(`SELECT DISTINCT b.rack_name AS rack FROM inventory_batches b JOIN products p ON p.id=b.product_id
+      WHERE p.is_active=1 AND b.rack_name IS NOT NULL`).all().map((r:any)=>r.rack);
+    res.json({ packs: rows, racks });
   } catch(err) { handleError(res,err,'Failed to load rack inventory.'); }
+});
+
+apiRouter.get('/stock/racks/history', requireAuth, (req, res) => {
+  try {
+    const rack = String(req.query.rack || '').trim();
+    if (!rack) { res.status(400).json({error:'Select a rack.'}); return; }
+    const movements = db.prepare(`
+      SELECT m.id,m.movement_type,m.reference_type,m.quantity_change,m.reason,m.created_by_name,m.created_at,
+        p.name,p.packing,p.manufacturer,p.grade,b.rack_name,b.pack_number
+      FROM stock_movements m JOIN inventory_batches b ON b.id=m.batch_id JOIN products p ON p.id=m.product_id
+      WHERE b.rack_name=? COLLATE NOCASE
+      ORDER BY m.id DESC LIMIT 100
+    `).all(rack);
+    res.json({movements});
+  } catch(err) {handleError(res,err,'Failed to load rack history.');}
+});
+
+apiRouter.post('/stock/racks/move', requireAuth, requirePermission('canAdjustStock'), (req: AuthRequest, res) => {
+  try {
+    const b = req.body || {};
+    const result = moveNumberedRackStock({
+      mode: b.mode,
+      productId: Number(b.product_id),
+      rack: String(b.rack || ''),
+      batchIds: b.batch_ids,
+      destinationRack: b.destination_rack,
+      startingNumber: b.starting_number,
+      reason: String(b.reason || ''),
+      userId: req.user!.id,
+      userName: req.user!.name,
+    });
+    res.json(result);
+  } catch (err) { handleError(res,err,'Failed to update rack stock.'); }
 });
 
 apiRouter.get('/products/meta', requireAuth, (_req, res) => {
@@ -1668,6 +1705,18 @@ apiRouter.post(
   }
 );
 
+apiRouter.post('/invoices/:id/delete-unissued', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  try {
+    const result = deleteUnissuedInvoice(
+      Number(req.params.id), req.body?.reason, req.body?.confirmUnissued,
+      req.body?.adminPassword, req.user!
+    );
+    res.json({ success: true, ...result });
+  } catch (err) {
+    handleError(res, err, 'Failed to delete invoice.');
+  }
+});
+
 apiRouter.patch('/invoices/:id/payment', requireAuth, (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
@@ -1689,7 +1738,7 @@ apiRouter.delete('/invoices/:id', requireAuth, (req: AuthRequest, res) => {
     }
     if (inv.status !== 'DRAFT') {
       res.status(400).json({
-        error: 'Finalized or cancelled invoices cannot be deleted. Cancel a finalized invoice to reverse stock while preserving audit and numbering records.',
+        error: 'Use the password-protected Delete action for an unissued invoice, or normal cancellation for an issued invoice.',
       });
       return;
     }

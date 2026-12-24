@@ -379,7 +379,7 @@ function BillingWorkspaceApp() {
 
           {activeNav === 'products' && <ProductsPage user={user} notify={notify} cart={cart} setCart={setCart} onCheckout={handleCheckout} />}
 
-          {activeNav === 'racks' && <RackManagementPage notify={notify} />}
+          {activeNav === 'racks' && <RackManagementPage user={user} notify={notify} />}
 
           {activeNav === 'purchases' && <PurchasesPage user={user} notify={notify} />}
 

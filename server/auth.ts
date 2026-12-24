@@ -34,6 +34,46 @@ export function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
+/**
+ * Reconfirm the signed-in administrator's password for destructive actions.
+ * Use a separate, per-account attempt bucket so this does not lock normal sign-in.
+ */
+export function requireAdminPassword(user: UserProfile, password: unknown): void {
+  const reject = (message: string, statusCode: number): never => {
+    throw Object.assign(new Error(message), { statusCode });
+  };
+  if (user.role !== 'ADMIN') reject('Administrator privileges are required.', 403);
+  const admin = db.prepare("SELECT email, password_hash FROM users WHERE id = ? AND role = 'ADMIN' AND is_active = 1").get(user.id) as
+    { email: string; password_hash: string } | undefined;
+  if (!admin) return reject('Administrator account is unavailable.', 403);
+  if (typeof password !== 'string' || !password || password.length > 1024) {
+    return reject('Enter your administrator password.', 400);
+  }
+
+  const bucket = 'invoice-delete-password';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const attempt = db.prepare('SELECT failure_count, window_started_at, locked_until FROM login_attempts WHERE email = ? AND ip_address = ?')
+    .get(admin.email, bucket) as { failure_count: number; window_started_at: string; locked_until: string | null } | undefined;
+  if (attempt?.locked_until && Date.parse(attempt.locked_until) > now) {
+    return reject('Too many incorrect administrator passwords. Try again in 15 minutes.', 429);
+  }
+  if (!verifyPassword(password, admin.password_hash)) {
+    const expired = !attempt || now - Date.parse(attempt.window_started_at) >= windowMs;
+    const count = expired ? 1 : attempt.failure_count + 1;
+    const lockedUntil = count >= 5 ? new Date(now + windowMs).toISOString() : null;
+    db.prepare(`
+      INSERT INTO login_attempts (email, ip_address, failure_count, window_started_at, locked_until)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(email, ip_address) DO UPDATE SET
+        failure_count = excluded.failure_count, window_started_at = excluded.window_started_at,
+        locked_until = excluded.locked_until
+    `).run(admin.email, bucket, count, expired ? new Date(now).toISOString() : attempt!.window_started_at, lockedUntil);
+    return reject(lockedUntil ? 'Too many incorrect administrator passwords. Try again in 15 minutes.' : 'Incorrect administrator password.', lockedUntil ? 429 : 403);
+  }
+  db.prepare('DELETE FROM login_attempts WHERE email = ? AND ip_address = ?').run(admin.email, bucket);
+}
+
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }

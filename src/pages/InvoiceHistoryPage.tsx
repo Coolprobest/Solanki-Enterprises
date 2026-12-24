@@ -47,6 +47,12 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceRecord | null>(null);
   const [cancellingInv, setCancellingInv] = useState<any | null>(null);
   const [cancellingBusy, setCancellingBusy] = useState(false);
+  const [deletingInv, setDeletingInv] = useState<any | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [confirmUnissued, setConfirmUnissued] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const [paymentModalInv, setPaymentModalInv] = useState<any | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
@@ -160,7 +166,7 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
       });
       notify(
         'success',
-        `Invoice #${cancellingInv.invoice_number} cancelled. Stock has been reversed and the invoice number remains permanently reserved.`
+        `Invoice #${cancellingInv.invoice_number} cancelled. Stock has been reversed and the invoice number remains reserved.`
       );
       setCancellingInv(null);
       loadInvoices();
@@ -168,6 +174,47 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
       notify('error', err?.message || 'Failed to cancel invoice.');
     } finally {
       setCancellingBusy(false);
+    }
+  };
+
+  const openDeleteInvoice = (invoice: any) => {
+    setDeleteReason('');
+    setAdminPassword('');
+    setConfirmUnissued(false);
+    setDeleteError('');
+    setDeletingInv(invoice);
+  };
+
+  const closeDeleteInvoice = () => {
+    if (deletingBusy) return;
+    setDeletingInv(null);
+    setAdminPassword('');
+    setDeleteReason('');
+    setConfirmUnissued(false);
+    setDeleteError('');
+  };
+
+  const handleDeleteInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletingInv || !confirmUnissued || !adminPassword || deleteReason.trim().length < 3 || deletingBusy) return;
+    setDeletingBusy(true);
+    setDeleteError('');
+    try {
+      const result = await apiRequest<{ success: boolean; invoice_number: number; stock_restored: boolean }>(
+        `/invoices/${deletingInv.id}/delete-unissued`,
+        { method: 'POST', body: { reason: deleteReason.trim(), adminPassword, confirmUnissued } }
+      );
+      setViewingInvoice(current => current?.id === deletingInv.id ? null : current);
+      setDeletingInv(null);
+      setDeleteReason('');
+      setConfirmUnissued(false);
+      notify('success', `Invoice #${result.invoice_number} deleted. ${result.stock_restored ? 'Stock restored. ' : ''}Bill number is available for reuse.`);
+      loadInvoices();
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Could not delete invoice.');
+    } finally {
+      setAdminPassword('');
+      setDeletingBusy(false);
     }
   };
 
@@ -217,7 +264,7 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Invoice History</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Permanent archive of all finalized, draft, and cancelled GST tax invoices
+            Manage finalized, draft, and cancelled GST tax invoices
           </p>
         </div>
         <button
@@ -457,6 +504,17 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
                             <Ban className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        {canEditFinalized && (inv.status === 'FINALIZED' || inv.status === 'CANCELLED') && (
+                          <button
+                            type="button"
+                            onClick={() => openDeleteInvoice(inv)}
+                            disabled={Number(inv.amount_paid) > 0}
+                            title={Number(inv.amount_paid) > 0 ? 'An invoice with payments cannot be deleted' : 'Delete unissued invoice and release bill number'}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Delete
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -603,7 +661,7 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
       <ConfirmDialog
         open={Boolean(cancellingInv)}
         title={`Cancel Tax Invoice #${cancellingInv?.invoice_number}?`}
-        description="Cancelling this invoice will automatically reverse all FEFO stock batch deductions and record an auditable transaction. The invoice number will remain permanently reserved and will never be reused."
+        description="Cancelling this invoice will automatically reverse all FEFO stock batch deductions and record an auditable transaction. For an issued invoice, its number remains reserved. If the bill was never issued, paid or reported, an administrator can use Delete instead."
         confirmLabel="Cancel Invoice & Reverse Stock"
         danger
         requireReason
@@ -613,6 +671,58 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
         onCancel={() => setCancellingInv(null)}
         onConfirm={handleConfirmCancel}
       />
+
+      {/* Password-protected deletion of an unissued bill */}
+      {deletingInv && (
+        <div className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 p-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="delete-invoice-title"
+            className="bg-white border border-slate-200 rounded-lg max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3 mb-3">
+              <h3 id="delete-invoice-title" className="text-lg font-semibold text-slate-900">
+                Delete Invoice #{deletingInv.invoice_number}?
+              </h3>
+              <button type="button" disabled={deletingBusy} onClick={closeDeleteInvoice}
+                className="p-1 text-slate-700 hover:bg-slate-100 rounded" aria-label="Close dialog"><X className="w-5 h-5" /></button>
+            </div>
+            <p className="text-sm font-medium mb-2">{deletingInv.buyer_name} · {formatINR(deletingInv.grand_total)}</p>
+            <p className="text-sm text-slate-700 mb-4">
+              {deletingInv.status === 'FINALIZED'
+                ? 'This will reverse the stock deduction, remove the invoice and release its bill number.'
+                : 'Stock was already returned when the invoice was cancelled. This will remove the invoice and release its bill number without returning stock twice.'}
+              {' '}The deletion will be recorded in the audit log.
+            </p>
+            <form onSubmit={handleDeleteInvoice} className="space-y-4">
+              <div>
+                <label htmlFor="delete-invoice-reason" className="block text-sm font-medium mb-1">Reason for deletion</label>
+                <textarea id="delete-invoice-reason" required minLength={3} maxLength={1000} rows={2}
+                  value={deleteReason} disabled={deletingBusy} onChange={e => setDeleteReason(e.target.value)}
+                  placeholder="e.g. Order cancelled before delivery and invoice not issued"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <label className="flex items-start gap-2 text-sm leading-relaxed">
+                <input type="checkbox" required checked={confirmUnissued} disabled={deletingBusy}
+                  onChange={e => setConfirmUnissued(e.target.checked)} className="mt-1 w-4 h-4 shrink-0" />
+                <span>I confirm this bill was never issued to the customer, registered as an e-invoice, reported for GST, or paid. If it was issued or reported, use Cancel Invoice instead.</span>
+              </label>
+              <div>
+                <label htmlFor="delete-invoice-password" className="block text-sm font-medium mb-1">Administrator password</label>
+                <input id="delete-invoice-password" type="password" autoComplete="current-password" required maxLength={1024}
+                  disabled={deletingBusy} value={adminPassword} onChange={e => setAdminPassword(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              {deleteError && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">{deleteError}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" disabled={deletingBusy} onClick={closeDeleteInvoice}
+                  className="px-4 py-2 text-sm font-medium rounded-md border border-slate-300">Keep Invoice</button>
+                <button type="submit" disabled={deletingBusy || !confirmUnissued || !adminPassword || deleteReason.trim().length < 3}
+                  className="px-4 py-2 text-sm font-medium text-white bg-red-700 hover:bg-red-800 disabled:opacity-50 rounded-md">
+                  {deletingBusy ? 'Deleting...' : 'Delete & Release Bill Number'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Payment Update Modal */}
       {paymentModalInv && (
