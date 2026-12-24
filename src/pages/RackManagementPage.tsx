@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, RefreshCw, Search, ArrowLeft } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
-import { formatRackPositions } from '../shared/stockRegister.ts';
+import { formatRackPositions, compareRackNames } from '../shared/stockRegister.ts';
 
 interface RackPack {
   rack:string; number:number; product_id:number; qty_remaining:number;
@@ -18,14 +18,14 @@ export function RackManagementPage({notify}:{notify:(type:'success'|'error',mess
   const groups=useMemo(()=>{
     const m=new Map<string,RackPack[]>();
     for(const p of packs){if(!m.has(p.rack))m.set(p.rack,[]);m.get(p.rack)!.push(p);}
-    return [...m].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true}));
+    return [...m].sort(([a],[b])=>compareRackNames(a,b));
   },[packs]);
   const q=search.trim().toLowerCase();
   const selectedPacks=(groups.find(([rack])=>rack===selected)?.[1]??[]).filter(p=>matches(p,q));
   const productGroups=useMemo(()=>{
     const m=new Map<number,RackPack[]>();
     for(const p of selectedPacks){if(!m.has(p.product_id))m.set(p.product_id,[]);m.get(p.product_id)!.push(p);}
-    return [...m.values()].sort((a,b)=>a[0].name.localeCompare(b[0].name));
+    return [...m.values()].map(ps=>ps.sort((a,b)=>a.number-b.number)).sort((a,b)=>a[0].number-b[0].number||a[0].product_id-b[0].product_id);
   },[selectedPacks]);
   return <div className="space-y-4 text-black">
     <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1,5 +1,5 @@
 import { parseStockWorkbook } from '../lib/stockWorkbook.ts';
-import { parseRackPositions, parseReferencePrice } from '../shared/stockRegister.ts';
+import { parseRackPositions, parseReferencePrice, compareProductsByRack } from '../shared/stockRegister.ts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart, PackagePlus, PackageMinus } from 'lucide-react';
 import { apiRequest, exportRowsToExcel } from '../lib/api.ts';
@@ -38,15 +38,15 @@ const emptyProductForm = {
 
 const PRODUCT_IMPORT_COLUMNS: ImportColumnDef[] = [
   {key:'name',label:'Chemical Name (As Written)',required:true,example:'Calcium Nitrate'},
-  {key:'rack_positions',label:'Rack Position',required:true,example:'C-1 1 to 5'},
-  {key:'quantity',label:'Stock Quantity',required:true,example:'5'},
+  {key:'rack_positions',label:'Rack Position',example:'C-1 1 to 5'},
+  {key:'quantity',label:'Stock Quantity',example:'5'},
   {key:'packing',label:'Packing / Weight',required:true,example:'500gm'},
   {key:'hsn_code',label:'HSN Code',required:true,example:'28342990'},
   {key:'gst_rate',label:'GST %',required:true,example:'18'},
   {key:'grade',label:'Grade',example:'L.R'},
   {key:'manufacturer',label:'Manufacturer',example:'Cosmochem'},
   {key:'reference_price',label:'Reference Price',example:'250.00'},
-  {key:'status',label:'Status',required:true,example:'Active'},
+  {key:'status',label:'Status',example:'Active'},
 ];
 
 export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, setCart, onCheckout }) => {
@@ -86,18 +86,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
   const [adjusting, setAdjusting] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
-  const [importMode, setImportMode] = useState<'replace' | 'prices'>('replace');
-  const [importInfo, setImportInfo] = useState<{ initialized: boolean; activeProducts: number }>({initialized:false,activeProducts:0});
-  const [confirmReplacement, setConfirmReplacement] = useState(false);
-  const openImport = async () => {
-    try {
-      const info = await apiRequest<typeof importInfo>('/products/import-master/status');
-      setImportInfo(info);
-      setImportMode(info.initialized ? 'prices' : 'replace');
-      setConfirmReplacement(false);
-      setImportOpen(true);
-    } catch (err:any) { notify('error', err.message || 'Could not open stock import.'); }
-  };
+  const openImport = () => setImportOpen(true);
   const [cartOpen, setCartOpen] = useState(false);
   const [movement,setMovement] = useState<{mode:'in'|'out';product?:Product}|null>(null);
   const [checkingCart, setCheckingCart] = useState(false);
@@ -150,7 +139,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
       if (categoryFilter !== 'ALL') params.set('category', categoryFilter);
       const res = await apiRequest<{ products: Product[] }>(`/products?${params.toString()}`);
       if (!mounted.current || requestId !== productRequestId.current) return;
-      setProducts(res.products);
+      setProducts([...res.products].sort(compareProductsByRack));
       // A filtered response updates matching cart products, but doesn't remove other lines.
       const byId = new Map(res.products.map(product => [product.id, product]));
       setCart(prev => prev.length === 0 ? prev : prev.map(line => ({ ...line, product: byId.get(line.product.id) ?? line.product })));
@@ -1137,26 +1126,19 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
       {/* Import Products Modal */}
       <ImportModal
         open={importOpen}
-        title="Import Master Product List"
-        description="Upload the master product workbook."
+        title="Import Stock"
+        description="Add stock to existing SKUs or create new SKUs from your workbook."
         columns={PRODUCT_IMPORT_COLUMNS}
         existingKeys={existingMasterCodes}
         uniqueFieldKey="name"
-        templateFilename="Solanki_Master_Product_Template.xlsx"
+        templateFilename="Solanki_Stock_Import_Template.xlsx"
         readRows={parseStockWorkbook}
         previewLimit={30}
-        controls={<div className="border border-slate-300 rounded-md p-4 space-y-3 text-sm text-black">
-          <div className="font-semibold">Import mode</div>
-          <p className="text-sm">The main stock worksheet is used as-is. Crossed-out products are excluded. Reference Price is optional and can be added later.</p>
-          <label className="flex items-start gap-2"><input type="radio" checked={importMode==='replace'} onChange={()=>{setImportMode('replace');setConfirmReplacement(false);}}/> <span><strong>Replace existing stock master</strong><br/>Remove all {importInfo.activeProducts.toLocaleString()} existing product variants from active inventory and use this workbook as the new stock master.</span></label>
-          <label className="flex items-start gap-2"><input type="radio" disabled={!importInfo.initialized} checked={importMode==='prices'} onChange={()=>{setImportMode('prices');setConfirmReplacement(false);}}/> <span><strong>Update reference prices only</strong><br/>Keep all existing inventory quantities and rack numbers.</span></label>
-          {importMode==='replace' && <label className="flex items-start gap-2 font-medium"><input type="checkbox" checked={confirmReplacement} onChange={e=>setConfirmReplacement(e.target.checked)}/> I confirm that the existing stock master will be replaced with this workbook. A local backup will be created.</label>}
-        </div>}
-        commitDisabled={importMode==='replace' && !confirmReplacement}
-        commitLabel={importMode==='replace' ? 'Replace Stock Master' : 'Update Reference Prices'}
+        controls={<p className="text-sm text-black">Only new rack/pack positions are added. Existing positions for the same SKU are skipped; a position occupied by a different SKU blocks the import. For reference-price updates without adding stock, leave Rack Position and Stock Quantity blank for those rows.</p>}
+        commitLabel="Import Stock"
         summarize={rows => {
           const active=rows.filter(r=>String(r.status).toUpperCase()==='ACTIVE');
-          return `${active.length} active rows · ${active.reduce((n,r)=>n+(Number(r.quantity)||0),0)} packs · ${rows.length-active.length} historical rows.`;
+          return `${active.length} active rows · ${active.reduce((n,r)=>n+(Number(r.quantity)||0),0)} requested packs · ${rows.length-active.length} crossed-out rows skipped.`;
         }}
         validateRow={(row) => {
           const errs: string[] = [];
@@ -1168,16 +1150,18 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
           if(!/^\d{4,8}$/.test(String(row.hsn_code??'').trim())) errs.push('Valid HSN required.');
           const gst=Number(row.gst_rate);
           if(String(row.gst_rate??'').trim()===''||!Number.isFinite(gst)||gst<0||gst>28) errs.push('Invalid GST %.');
-          try { parseRackPositions(row.rack_positions, Number(row.quantity)); } catch(e:any){errs.push(e.message);}
+          const hasLocations=String(row.rack_positions??'').trim()!=='';
+          const qty=Number(row.quantity);
+          const priceOnly=!hasLocations && (String(row.quantity??'').trim()===''||qty===0) && String(row.reference_price??'').trim()!=='';
+          if(!priceOnly)try { parseRackPositions(row.rack_positions,qty); } catch(e:any){errs.push(e.message);}
           try { parseReferencePrice(row.reference_price); } catch(e:any){errs.push(e.message);}
           return errs;
         }}
         onCommit={async (rows) => {
-          const res = await apiRequest<{ imported:number; updated:number; packs:number; archived:number; historical:number;priceOnly:boolean;backupFile?:string }>('/products/import-master', {
-            method: 'POST', body: { rows, mode:importMode, confirmReplacement },
+          const res = await apiRequest<{ imported:number; stocked:number; updated:number; packs:number; skipped:number; historical:number }>('/products/import-master', {
+            method: 'POST', body: { rows },
           });
-          if (!res.priceOnly) setCart([]);
-          notify('success', res.priceOnly ? `Updated ${res.updated} reference prices. Live stock unchanged.` : `Replaced stock master: ${res.imported} variants / ${res.packs} packs; archived ${res.archived} old variants. Backup saved.`);
+          notify('success', `Added ${res.packs} packs · ${res.imported} new SKUs · ${res.stocked} existing SKUs restocked · ${res.skipped} occupied positions skipped · ${res.updated} prices updated.`);
           loadMeta(); loadProducts();
         }}
         onClose={() => setImportOpen(false)}

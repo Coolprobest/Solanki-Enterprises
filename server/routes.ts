@@ -1,10 +1,8 @@
-import { importStockRegister, previewStockRegister, stockRegisterStatus } from './stockRegisterImport.ts';
+import { importStockRegister, previewStockRegister } from './stockRegisterImport.ts';
 import { parseReferencePrice, parseRackPositions } from '../src/shared/stockRegister.ts';
 import crypto from 'crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { Router, type Response } from 'express';
-import { db, dbPath, writeAuditLog } from './db.ts';
+import { db, writeAuditLog } from './db.ts';
 import {
   type AuthRequest,
   createSession,
@@ -1094,10 +1092,6 @@ apiRouter.post(
   }
 );
 
-apiRouter.get('/products/import-master/status', requireAuth, requirePermission('canManageProducts'), (_req, res) => {
-  res.json(stockRegisterStatus());
-});
-
 apiRouter.post('/products/import-master/preview', requireAuth, requirePermission('canManageProducts'), async (req, res) => {
   try {
     res.json({rows: await previewStockRegister(req.body?.workbook)});
@@ -1106,15 +1100,12 @@ apiRouter.post('/products/import-master/preview', requireAuth, requirePermission
 
 apiRouter.post('/products/import-master', requireAuth, requirePermission('canManageProducts'), async (req: AuthRequest, res) => {
   try {
-    const { rows, mode, confirmReplacement } = req.body ?? {};
-    let backupFile: string | undefined;
-    if (mode === 'replace' && confirmReplacement === true) {
-      const backupDir = path.join(path.dirname(dbPath), 'backups');
-      fs.mkdirSync(backupDir, { recursive: true });
-      backupFile = 'pre-stock-master-' + new Date().toISOString().replace(/[:.]/g,'-') + '-' + crypto.randomUUID().slice(0,8) + '.db';
-      await db.backup(path.join(backupDir, backupFile));
+    const { rows, mode } = req.body ?? {};
+    if(mode!==undefined&&mode!=='add') {
+      res.status(400).json({error:'Only additive stock imports are supported. Refresh the software and upload the incoming stock workbook.'});
+      return;
     }
-    res.status(201).json({ ...importStockRegister(rows, req.user!, mode, confirmReplacement === true), backupFile });
+    res.status(201).json(importStockRegister(rows,req.user!));
   } catch (err) { handleError(res, err, 'Failed to import physical stock register. The existing stock was not changed.'); }
 });
 

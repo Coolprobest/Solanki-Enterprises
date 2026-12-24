@@ -23,6 +23,28 @@ export function rackRange(rack: string, start: number, quantity: number): string
   return rack.trim() && Number.isSafeInteger(start) && start > 0 && Number.isSafeInteger(quantity) && quantity > 0
     ? rack.trim() + ' ' + start + (quantity > 1 ? ' to ' + (start + quantity - 1) : '') : '';
 }
+const rackCollator = new Intl.Collator('en', {numeric:true,sensitivity:'base'});
+export function compareRackNames(a:string,b:string):number {
+  return rackCollator.compare(a,b) || a.localeCompare(b);
+}
+export function compareRackPositions(a:RackPosition,b:RackPosition):number {
+  return compareRackNames(a.rack,b.rack) || a.number-b.number;
+}
+/** First occupied numbered location of a product (including expired packs). */
+export function firstRackPosition(value:unknown):RackPosition|null {
+  const positions=String(value??'').split(';').flatMap(segment=>{
+    const match=segment.trim().match(/^(.+?)\s+(\d+)(?:\s+to\s+\d+)?$/i);
+    return match?[{rack:match[1].trim(),number:Number(match[2])}]:[];
+  });
+  return positions.sort(compareRackPositions)[0]??null;
+}
+export function compareProductsByRack(a:{rack_positions?:string;name:string;id:number},b:{rack_positions?:string;name:string;id:number}):number {
+  const pa=firstRackPosition(a.rack_positions),pb=firstRackPosition(b.rack_positions);
+  if(pa&&pb)return compareRackPositions(pa,pb)||rackCollator.compare(a.name,b.name)||a.id-b.id;
+  if(pa)return -1;
+  if(pb)return 1;
+  return rackCollator.compare(a.name,b.name)||a.id-b.id;
+}
 export function formatRackPositions(positions: RackPosition[]): string {
   const groups = new Map<string, Set<number>>();
   for (const p of positions) {
@@ -30,7 +52,7 @@ export function formatRackPositions(positions: RackPosition[]): string {
     groups.get(p.rack)!.add(p.number);
   }
   const ranges: string[] = [];
-  for (const [rack, nums] of groups) {
+  for (const [rack, nums] of [...groups].sort(([a],[b])=>compareRackNames(a,b))) {
     const sorted = [...nums].sort((a, b) => a-b);
     let start = sorted[0], end = start;
     for (const n of sorted.slice(1)) {
@@ -48,6 +70,9 @@ export function parseReferencePrice(value: unknown): { price: number | null; por
   const price = Number(raw.replace(/,/g, '').replace(/^₹\s*/, ''));
   if (!Number.isFinite(price) || price < 0) throw new Error('Reference price must be a non-negative number, POR, or blank.');
   return {price:Math.round(price*100)/100, por:0};
+}
+export function stockRegisterVariantKey(row:Record<string,any>):string {
+  return JSON.stringify(['name','packing','grade','manufacturer'].map(k=>String(row[k]??'').trim().replace(/\s+/g,' ').toUpperCase()));
 }
 export function stockRegisterKey(row: Record<string, any>): string {
   return JSON.stringify(['name','packing','grade','manufacturer','hsn_code','gst_rate'].map(k => String(row[k] ?? '').trim().replace(/\s+/g,' ').toUpperCase()));

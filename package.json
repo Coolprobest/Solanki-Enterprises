@@ -16,7 +16,8 @@
     "preview": "vite preview",
     "clean": "node -e \"const fs=require('fs'); for (const p of ['dist','server.js']) fs.rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "cleanup:old-stock": "tsx scripts/cleanup-old-stock.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

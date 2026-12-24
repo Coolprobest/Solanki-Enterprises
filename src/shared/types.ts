@@ -231,7 +231,7 @@ export interface PurchaseRecord {
   created_at: string;
   items: Array<{
     id: number;
-    product_id: number;
+    product_id: number | null;
     product_name: string;
     hsn_code: string;
     quantity: number;
