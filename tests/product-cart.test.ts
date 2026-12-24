@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { addProductToCart, cartInvoiceItems, cartQuantityError, nextCartQuantity, refreshCart } from '../src/shared/productCart.ts';
+import type { Product } from '../src/shared/types.ts';
+import type { CartLine } from '../src/shared/productCart.ts';
+
+const p = { id: 1, name: 'Calcium Nitrate', packing: '500gm', grade: 'LR', manufacturer: 'Cosmochem', purity: '98%', unit: 'Pack', available_stock: 2, is_active: 1, rack_tracked: 1, reference_price: 250, selling_price: 100, gst_rate: 18, hsn_code: '28342990' } as Product;
+const variant = { ...p, id: 2, packing: '1kg', available_stock: 4, reference_price: null, selling_price: 300 };
+let cart: CartLine[] = [];
+cart = addProductToCart(cart, p);
+cart = addProductToCart(cart, variant);
+cart = addProductToCart(cart, p);
+assert.deepEqual(cart.map(line => [line.product.id, line.quantity]), [[1, '2'], [2, '1']]);
+assert.equal(addProductToCart(cart, p), cart);
+assert.equal(nextCartQuantity({ ...p, available_stock: 0 }), null);
+assert.equal(nextCartQuantity({ ...p, is_active: 0 }), null);
+assert.match(cartQuantityError(p, '1.5')!, /whole number/);
+for (const value of ['', '0', '-2', 'Infinity', 'NaN', '3']) assert.ok(cartQuantityError(p, value));
+const legacy = { ...p, id: 3, rack_tracked: 0, available_stock: 0.75, unit: 'Lit' };
+assert.equal(nextCartQuantity(legacy), '0.75');
+assert.equal(cartQuantityError(legacy, '0.125'), null);
+assert.ok(cartQuantityError(legacy, '0.0000001'));
+
+let items = cartInvoiceItems(cart);
+assert.equal(items.length, 2);
+assert.equal(items[0].quantity, 2);
+assert.match(items[0].product_name, /Calcium Nitrate.*500gm.*Purity: 98%.*LR.*Cosmochem/);
+assert.equal(items[0].rate, 250);
+assert.equal(items[1].rate, 300);
+assert.equal(items[0].gst_rate, 18);
+assert.equal(items[0].discount_value, 0);
+// Invoice edits do not mutate the cart or the product's reference price.
+items[0].rate = 270;
+assert.equal(cart[0].product.reference_price, 250);
+assert.equal(cartInvoiceItems(cart)[0].rate, 250);
+const refreshed = refreshCart(cart, [{ ...p, available_stock: 1, reference_price: 275 }, variant]);
+assert.equal(refreshed[0].quantity, '2');
+assert.throws(() => cartInvoiceItems(refreshed), /Only 1 Pack available/);
+items = cartInvoiceItems(refreshed.map(line => ({ ...line, quantity: '1' })));
+assert.equal(items[0].rate, 275);
+assert.throws(() => cartInvoiceItems(refreshCart(cart, [p])), /no longer active/);
+assert.throws(() => cartInvoiceItems([]), /Add a product/);
+console.log('Product cart tests passed');

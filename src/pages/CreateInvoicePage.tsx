@@ -1,3 +1,4 @@
+import { invoiceProductFields } from '../shared/productCart.ts';
 import { formatRackPositions } from '../shared/stockRegister.ts';
 import { InvoiceRackAllocations } from '../components/InvoiceRackAllocations.tsx';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -41,6 +42,8 @@ interface CreateInvoicePageProps {
   user: UserProfile;
   settings: BusinessSettings;
   draftToEdit?: InvoiceRecord | null;
+  initialCartItems?: InvoiceItemInput[] | null;
+  onCartLoaded?: () => void;
   onDraftCleared?: () => void;
   notify: (type: 'success' | 'error', text: string) => void;
 }
@@ -61,6 +64,8 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   user,
   settings,
   draftToEdit,
+  initialCartItems,
+  onCartLoaded,
   onDraftCleared,
   notify,
 }) => {
@@ -94,7 +99,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   const [buyerPhone, setBuyerPhone] = useState('');
 
   // Line items + autocomplete state
-  const [items, setItems] = useState<InvoiceItemInput[]>([emptyLine()]);
+  const [items, setItems] = useState<InvoiceItemInput[]>(() => !draftToEdit && initialCartItems?.length ? initialCartItems : [emptyLine()]);
   const [activeProductRow, setActiveProductRow] = useState<number | null>(null);
   const [productFilterActive, setProductFilterActive] = useState(false);
   const [highlightedProductIdx, setHighlightedProductIdx] = useState(0);
@@ -161,6 +166,11 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [loadMasterData]);
+
+  // The cart was handed off to a new invoice; clear it only after the editor mounts.
+  useEffect(() => {
+    if (!draftToEdit && initialCartItems?.length) onCartLoaded?.();
+  }, [draftToEdit, initialCartItems, onCartLoaded]);
 
   // Load draft into editor when navigating from Invoice History
   useEffect(() => {
@@ -360,14 +370,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   };
 
   const selectProductForRow = (idx: number, p: Product) => {
-    updateItem(idx, {
-      product_id: p.id,
-      product_name: [p.name, p.packing ? `(${p.packing})` : '', p.purity ? `Purity: ${p.purity}` : '', p.grade || '', p.manufacturer || ''].filter(Boolean).join(' · '),
-      hsn_code: p.hsn_code,
-      gst_rate: p.gst_rate,
-      rate: p.reference_price ?? p.selling_price,
-      unit: p.unit,
-    });
+    updateItem(idx, invoiceProductFields(p));
     setActiveProductRow(null);
     setProductFilterActive(false);
   };

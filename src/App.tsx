@@ -13,7 +13,8 @@ import {
   X,
   FlaskConical,
 } from 'lucide-react';
-import type { BusinessSettings, InvoiceRecord, UserProfile } from './shared/types.ts';
+import type { BusinessSettings, InvoiceItemInput, InvoiceRecord, UserProfile } from './shared/types.ts';
+import type { CartLine } from './shared/productCart.ts';
 import { apiRequest, clearStoredAuthToken, getStoredAuthToken } from './lib/api.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -67,6 +68,8 @@ function BillingWorkspaceApp() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   // Cross-page contextual handoffs
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [cartInvoice, setCartInvoice] = useState<InvoiceItemInput[] | null>(null);
   const [draftToEdit, setDraftToEdit] = useState<InvoiceRecord | null>(null);
   const [openInvoiceId, setOpenInvoiceId] = useState<number | null>(null);
   const [openCustomerId, setOpenCustomerId] = useState<number | null>(null);
@@ -110,11 +113,26 @@ function BillingWorkspaceApp() {
     }
   }, [activeNav, user, settings]);
 
+  const handleCartLoaded = useCallback(() => {
+    setCart([]);
+    setCartInvoice(null);
+  }, []);
+
+  const handleCheckout = (items: InvoiceItemInput[]) => {
+    setDraftToEdit(null);
+    setCartInvoice(items);
+    setActiveNav('create-invoice');
+    setMobileMenuOpen(false);
+  };
+
   const handleLogout = async () => {
     try { await apiRequest('/auth/logout', { method: 'POST' }); } catch { /* Session may have expired. */ }
     clearStoredAuthToken();
     setUser(null);
     setSettings(null);
+    setCart([]);
+    setCartInvoice(null);
+    setDraftToEdit(null);
     window.sessionStorage.removeItem('solanki-active-page');
     setActiveNav('dashboard');
   };
@@ -122,6 +140,7 @@ function BillingWorkspaceApp() {
   const handleNavigate = (page: string, payload?: any) => {
     setOpenInvoiceId(null);
     setOpenCustomerId(null);
+    if (page !== 'create-invoice') setCartInvoice(null);
     if (page === 'invoice-history' && payload?.openInvoiceId) {
       setOpenInvoiceId(payload.openInvoiceId);
     }
@@ -324,6 +343,8 @@ function BillingWorkspaceApp() {
               user={user}
               settings={settings}
               draftToEdit={draftToEdit}
+              initialCartItems={cartInvoice}
+              onCartLoaded={handleCartLoaded}
               onDraftCleared={() => setDraftToEdit(null)}
               notify={notify}
             />
@@ -334,6 +355,7 @@ function BillingWorkspaceApp() {
               user={user}
               initialOpenInvoiceId={openInvoiceId}
               onEditDraft={(draft) => {
+                setCartInvoice(null);
                 setDraftToEdit(draft);
                 setActiveNav('create-invoice');
               }}
@@ -351,7 +373,7 @@ function BillingWorkspaceApp() {
             />
           )}
 
-          {activeNav === 'products' && <ProductsPage user={user} notify={notify} />}
+          {activeNav === 'products' && <ProductsPage user={user} notify={notify} cart={cart} setCart={setCart} onCheckout={handleCheckout} />}
 
           {activeNav === 'purchases' && <PurchasesPage user={user} notify={notify} />}
 

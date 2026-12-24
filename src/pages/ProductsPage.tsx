@@ -1,14 +1,19 @@
 import { parseStockWorkbook } from '../lib/stockWorkbook.ts';
 import { parseRackPositions, parseReferencePrice } from '../shared/stockRegister.ts';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart } from 'lucide-react';
 import { apiRequest, exportRowsToExcel } from '../lib/api.ts';
 import { formatCompactNumber, formatDateIN, formatINR } from '../shared/gst.ts';
-import type { Product, ProductBatch, UserProfile } from '../shared/types.ts';
+import type { InvoiceItemInput, Product, ProductBatch, UserProfile } from '../shared/types.ts';
+import { addProductToCart, cartInvoiceItems, nextCartQuantity, refreshCart, type CartLine } from '../shared/productCart.ts';
+import { ProductCart } from '../components/ProductCart.tsx';
 import { ImportModal, type ImportColumnDef } from '../components/ImportModal.tsx';
 
 interface ProductsPageProps {
   user: UserProfile;
+  cart: CartLine[];
+  setCart: React.Dispatch<React.SetStateAction<CartLine[]>>;
+  onCheckout: (items: InvoiceItemInput[]) => void;
   notify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -43,7 +48,7 @@ const PRODUCT_IMPORT_COLUMNS: ImportColumnDef[] = [
   {key:'status',label:'Status',required:true,example:'Active'},
 ];
 
-export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
+export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, setCart, onCheckout }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Array<{ id: number; name: string }>>([]);
   const [units, setUnits] = useState<Array<{ id: number; name: string }>>([]);
@@ -80,6 +85,31 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
   const [adjusting, setAdjusting] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [checkingCart, setCheckingCart] = useState(false);
+  const mounted = useRef(false);
+  const productRequestId = useRef(0);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const checkoutCart = async () => {
+    setCheckingCart(true);
+    try {
+      // Recheck all selected products, not just the active search results.
+      const { products: currentProducts } = await apiRequest<{ products: Product[] }>('/products');
+      if (!mounted.current) return;
+      const refreshed = refreshCart(cart, currentProducts);
+      setCart(refreshed);
+      const items = cartInvoiceItems(refreshed);
+      onCheckout(items);
+    } catch (err: any) {
+      if (mounted.current) notify('error', err?.message || 'Could not check cart stock. Please try again.');
+    } finally {
+      if (mounted.current) setCheckingCart(false);
+    }
+  };
 
   const canManage = user.role === 'ADMIN' || user.permissions.canManageProducts;
   const canAdjustStock = user.role === 'ADMIN' || user.permissions.canAdjustStock;
@@ -98,19 +128,24 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
   }, []);
 
   const loadProducts = useCallback(async () => {
+    const requestId = ++productRequestId.current;
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (search.trim()) params.set('search', search.trim());
       if (categoryFilter !== 'ALL') params.set('category', categoryFilter);
       const res = await apiRequest<{ products: Product[] }>(`/products?${params.toString()}`);
+      if (!mounted.current || requestId !== productRequestId.current) return;
       setProducts(res.products);
+      // A filtered response updates matching cart products, but doesn't remove other lines.
+      const byId = new Map(res.products.map(product => [product.id, product]));
+      setCart(prev => prev.length === 0 ? prev : prev.map(line => ({ ...line, product: byId.get(line.product.id) ?? line.product })));
     } catch (err: any) {
-      notify('error', err?.message || 'Failed to load products.');
+      if (mounted.current && requestId === productRequestId.current) notify('error', err?.message || 'Failed to load products.');
     } finally {
-      setLoading(false);
+      if (mounted.current && requestId === productRequestId.current) setLoading(false);
     }
-  }, [search, categoryFilter, notify]);
+  }, [search, categoryFilter, notify, setCart]);
 
   useEffect(() => {
     loadMeta();
@@ -320,7 +355,28 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
             </option>
           ))}
         </select>
+        <button
+          type="button"
+          aria-expanded={cartOpen}
+          aria-controls="product-cart"
+          onClick={() => setCartOpen(open => !open)}
+          className="ml-auto inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-700 text-white rounded-md hover:bg-blue-800"
+        >
+          <ShoppingCart className="w-4 h-4" /> Cart ({cart.length})
+        </button>
       </div>
+
+      {cartOpen && (
+        <ProductCart
+          cart={cart}
+          checking={checkingCart}
+          onQuantityChange={(id, quantity) => setCart(prev => prev.map(line => line.product.id === id ? { ...line, quantity } : line))}
+          onRemove={id => setCart(prev => prev.filter(line => line.product.id !== id))}
+          onClear={() => setCart([])}
+          onClose={() => setCartOpen(false)}
+          onCheckout={checkoutCart}
+        />
+      )}
 
       {/* Product Table */}
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -356,12 +412,25 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
               ) : (
                 visibleProducts.map((p) => {
                   const isLow = p.available_stock <= p.min_stock_threshold;
+                  const cartLine = cart.find(line => line.product.id === p.id);
+                  const addableQuantity = nextCartQuantity(p, cartLine?.quantity);
                   return (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4">
                         <div className="font-medium text-slate-900">{p.name}</div>
                         <div className="text-[11px] text-slate-500">
                           {[p.packing,p.grade,p.manufacturer,p.purity].filter(Boolean).join(' · ') || '—'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          <button
+                            type="button"
+                            disabled={checkingCart || addableQuantity === null}
+                            onClick={() => setCart(prev => addProductToCart(prev, p))}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-blue-700 text-black font-semibold whitespace-nowrap hover:bg-blue-50 disabled:border-slate-300 disabled:opacity-50"
+                          >
+                            <ShoppingCart className="w-3.5 h-3.5" /> Add to Cart
+                          </button>
+                          {cartLine && <span className="font-semibold text-black">{cartLine.quantity || '—'} in cart</span>}
                         </div>
 
                       </td>
