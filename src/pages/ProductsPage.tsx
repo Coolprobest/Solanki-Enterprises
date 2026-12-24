@@ -1,11 +1,12 @@
 import { parseStockWorkbook } from '../lib/stockWorkbook.ts';
 import { parseRackPositions, parseReferencePrice } from '../shared/stockRegister.ts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart } from 'lucide-react';
+import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart, PackagePlus, PackageMinus } from 'lucide-react';
 import { apiRequest, exportRowsToExcel } from '../lib/api.ts';
 import { formatCompactNumber, formatDateIN, formatINR } from '../shared/gst.ts';
 import type { InvoiceItemInput, Product, ProductBatch, UserProfile } from '../shared/types.ts';
 import { addProductToCart, cartInvoiceItems, nextCartQuantity, refreshCart, type CartLine } from '../shared/productCart.ts';
+import { StockMovementModal } from '../components/StockMovementModal.tsx';
 import { ProductCart } from '../components/ProductCart.tsx';
 import { ImportModal, type ImportColumnDef } from '../components/ImportModal.tsx';
 
@@ -85,7 +86,20 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
   const [adjusting, setAdjusting] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
+  const [importMode, setImportMode] = useState<'replace' | 'prices'>('replace');
+  const [importInfo, setImportInfo] = useState<{ initialized: boolean; activeProducts: number }>({initialized:false,activeProducts:0});
+  const [confirmReplacement, setConfirmReplacement] = useState(false);
+  const openImport = async () => {
+    try {
+      const info = await apiRequest<typeof importInfo>('/products/import-master/status');
+      setImportInfo(info);
+      setImportMode(info.initialized ? 'prices' : 'replace');
+      setConfirmReplacement(false);
+      setImportOpen(true);
+    } catch (err:any) { notify('error', err.message || 'Could not open stock import.'); }
+  };
   const [cartOpen, setCartOpen] = useState(false);
+  const [movement,setMovement] = useState<{mode:'in'|'out';product?:Product}|null>(null);
   const [checkingCart, setCheckingCart] = useState(false);
   const mounted = useRef(false);
   const productRequestId = useRef(0);
@@ -298,10 +312,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canAdjustStock && <button type="button" onClick={()=>setMovement({mode:'in'})} className="inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold text-black border border-blue-700 bg-white rounded-md hover:bg-blue-50"><PackagePlus className="w-4 h-4"/> Stock In</button>}
+          <button type="button" onClick={()=>setMovement({mode:'out'})} className="inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold text-black border border-blue-700 bg-white rounded-md hover:bg-blue-50"><PackageMinus className="w-4 h-4"/> Stock Out</button>
           {canManage && (
             <button
               type="button"
-              onClick={() => setImportOpen(true)}
+              onClick={openImport}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -371,6 +387,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
           cart={cart}
           checking={checkingCart}
           onQuantityChange={(id, quantity) => setCart(prev => prev.map(line => line.product.id === id ? { ...line, quantity } : line))}
+          onPreferredRackChange={(id,preferredRack)=>setCart(prev=>prev.map(line=>line.product.id===id?{...line,preferredRack}:line))}
           onRemove={id => setCart(prev => prev.filter(line => line.product.id !== id))}
           onClear={() => setCart([])}
           onClose={() => setCartOpen(false)}
@@ -430,6 +447,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
                           >
                             <ShoppingCart className="w-3.5 h-3.5" /> Add to Cart
                           </button>
+                          <button type="button" onClick={()=>setMovement({mode:'out',product:p})} className="px-2 py-1.5 border border-slate-300 rounded-md text-black font-medium hover:bg-blue-50" title="Preview stock retrieval and choose rack">Stock Out</button>
+                          {canAdjustStock && <button type="button" onClick={()=>setMovement({mode:'in',product:p})} className="px-2 py-1.5 border border-slate-300 rounded-md text-black font-medium hover:bg-blue-50">Stock In</button>}
                           {cartLine && <span className="font-semibold text-black">{cartLine.quantity || '—'} in cart</span>}
                         </div>
 
@@ -1112,6 +1131,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
         </div>
       )}
 
+      {movement && <StockMovementModal mode={movement.mode} initialProduct={movement.product} cart={cart}
+        onAddToCart={line=>{setCart(prev=>prev.some(it=>it.product.id===line.product.id)?prev.map(it=>it.product.id===line.product.id?line:it):[...prev,line]);setCartOpen(true);}}
+        onReceived={loadProducts} onClose={()=>setMovement(null)} notify={notify}/>}
       {/* Import Products Modal */}
       <ImportModal
         open={importOpen}
@@ -1123,9 +1145,17 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
         templateFilename="Solanki_Master_Product_Template.xlsx"
         readRows={parseStockWorkbook}
         previewLimit={30}
+        controls={<div className="border border-slate-300 rounded-md p-4 space-y-3 text-sm text-black">
+          <div className="font-semibold">Import mode</div>
+          <label className="flex items-start gap-2"><input type="radio" checked={importMode==='replace'} onChange={()=>{setImportMode('replace');setConfirmReplacement(false);}}/> <span><strong>Replace existing stock master</strong><br/>Archive all {importInfo.activeProducts.toLocaleString()} current product variants and load the workbook as the new opening stock. Invoice history is kept.</span></label>
+          <label className="flex items-start gap-2"><input type="radio" disabled={!importInfo.initialized} checked={importMode==='prices'} onChange={()=>{setImportMode('prices');setConfirmReplacement(false);}}/> <span><strong>Update reference prices only</strong><br/>Keep all existing inventory quantities and rack numbers.</span></label>
+          {importMode==='replace' && <label className="flex items-start gap-2 font-medium"><input type="checkbox" checked={confirmReplacement} onChange={e=>setConfirmReplacement(e.target.checked)}/> I confirm that the existing stock master will be replaced with this workbook. A local backup will be created.</label>}
+        </div>}
+        commitDisabled={importMode==='replace' && !confirmReplacement}
+        commitLabel={importMode==='replace' ? 'Replace Stock Master' : 'Update Reference Prices'}
         summarize={rows => {
           const active=rows.filter(r=>String(r.status).toUpperCase()==='ACTIVE');
-          return `${active.length} active rows · ${active.reduce((n,r)=>n+(Number(r.quantity)||0),0)} packs · ${rows.length-active.length} historical rows. Repeat uploads update reference prices only.`;
+          return `${active.length} active rows · ${active.reduce((n,r)=>n+(Number(r.quantity)||0),0)} packs · ${rows.length-active.length} historical rows.`;
         }}
         validateRow={(row) => {
           const errs: string[] = [];
@@ -1142,11 +1172,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
           return errs;
         }}
         onCommit={async (rows) => {
-          if (!window.confirm('Import the physical stock register? On the first import, the old 500-pack provisional catalogue will be archived, not deleted. Repeat imports update reference prices only; they do not reset stock. Verify all rack labels before continuing.')) throw new Error('Import cancelled. No changes made.');
-          const res = await apiRequest<{ imported:number; updated:number; packs:number; archived:number; historical:number;priceOnly:boolean }>('/products/import-master', {
-            method: 'POST', body: { rows, archiveProvisional:true },
+          const res = await apiRequest<{ imported:number; updated:number; packs:number; archived:number; historical:number;priceOnly:boolean;backupFile?:string }>('/products/import-master', {
+            method: 'POST', body: { rows, mode:importMode, confirmReplacement },
           });
-          notify('success', res.priceOnly ? `Updated ${res.updated} reference prices. Live stock unchanged.` : `Imported ${res.imported} variants / ${res.packs} packs; archived ${res.archived} provisional variants and retained ${res.historical} historical rows.`);
+          if (!res.priceOnly) setCart([]);
+          notify('success', res.priceOnly ? `Updated ${res.updated} reference prices. Live stock unchanged.` : `Replaced stock master: ${res.imported} variants / ${res.packs} packs; archived ${res.archived} old variants. Backup saved.`);
           loadMeta(); loadProducts();
         }}
         onClose={() => setImportOpen(false)}

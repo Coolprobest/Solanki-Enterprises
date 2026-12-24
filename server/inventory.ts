@@ -1,4 +1,4 @@
-import { parseRackPositions, formatRackPositions, type RackPosition } from '../src/shared/stockRegister.ts';
+import { parseRackPositions, formatRackPositions, preferRack, type RackPosition } from '../src/shared/stockRegister.ts';
 import { db, writeAuditLog } from './db.ts';
 import { getTodayIST, round2, roundQuantity } from '../src/shared/gst.ts';
 import type { ProductBatch } from '../src/shared/types.ts';
@@ -112,10 +112,12 @@ export function createNumberedStock(params: Parameters<typeof createBatchFromPur
     if (occupied.get(pos.rack, pos.number)) rackError(`Rack position ${pos.rack} ${pos.number} is already occupied.`);
     createBatchFromPurchase({...params, quantity:1, rackName:pos.rack, packNumber:pos.number});
   }
+  db.prepare('UPDATE products SET rack_tracked=1 WHERE id=?').run(params.productId);
 }
 
 function assertRestorableRack(batchId: number): void {
-  const b = db.prepare('SELECT rack_name, pack_number FROM inventory_batches WHERE id = ?').get(batchId) as any;
+  const b = db.prepare('SELECT b.rack_name, b.pack_number, p.is_active FROM inventory_batches b JOIN products p ON p.id=b.product_id WHERE b.id = ?').get(batchId) as any;
+  if (b && !b.is_active) rackError('This invoice belongs to an archived stock master. Its stock cannot be restored into the current master.');
   if (b?.rack_name && db.prepare('SELECT id FROM inventory_batches WHERE rack_name = ? COLLATE NOCASE AND pack_number = ? AND qty_remaining > 0 AND id != ?').get(b.rack_name, b.pack_number, batchId)) {
     rackError(`Cannot restore ${b.rack_name} ${b.pack_number}: another pack now occupies this position. Resolve the rack conflict first.`);
   }
@@ -195,6 +197,7 @@ export function allocateStockFEFO(params: {
   productId: number;
   productName: string;
   quantityNeeded: number;
+  preferredRack?: string | null;
   invoiceDate: string;
   userId: number | null;
   userName: string;
@@ -254,7 +257,7 @@ export function allocateStockFEFO(params: {
   let remainingToAllocate = needed;
   const allocations: Array<{ batchId: number; batchNumber: string; allocated: number }> = [];
 
-  for (const batch of activeBatches) {
+  for (const batch of preferRack(activeBatches, params.preferredRack, b => b.rack_name)) {
     if (remainingToAllocate <= 1e-9) break;
     const take = roundQuantity(Math.min(batch.qty_remaining, remainingToAllocate));
     if(batch.rack_name && take !== 1) rackError('Numbered packs cannot be partially allocated.');

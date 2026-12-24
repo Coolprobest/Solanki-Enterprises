@@ -113,6 +113,7 @@ export function calculateLineItem(
 
   return {
     product_id: input.product_id ?? null,
+    preferred_rack: String(input.preferred_rack ?? '').trim().toUpperCase() || null,
     product_name: (input.product_name || '').trim(),
     hsn_code: (input.hsn_code || '').trim(),
     gst_rate: gstRate,

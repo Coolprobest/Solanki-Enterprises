@@ -1,6 +1,7 @@
 import React from 'react';
 import { FilePlus2, ShoppingCart, Trash2, X } from 'lucide-react';
 import { cartQuantityError, invoiceProductFields, type CartLine } from '../shared/productCart.ts';
+import { formatRackPositions, selectRackPositions } from '../shared/stockRegister.ts';
 import { formatCompactNumber, formatINR } from '../shared/gst.ts';
 
 interface ProductCartProps {
@@ -8,12 +9,13 @@ interface ProductCartProps {
   checking: boolean;
   onQuantityChange: (id: number, value: string) => void;
   onRemove: (id: number) => void;
+  onPreferredRackChange: (id: number, rack: string) => void;
   onClear: () => void;
   onClose: () => void;
   onCheckout: () => void;
 }
 
-export function ProductCart({ cart, checking, onQuantityChange, onRemove, onClear, onClose, onCheckout }: ProductCartProps) {
+export function ProductCart({ cart, checking, onQuantityChange, onRemove, onPreferredRackChange, onClear, onClose, onCheckout }: ProductCartProps) {
   const hasErrors = cart.some(({ product, quantity }) => cartQuantityError(product, quantity) !== null);
   return (
     <section id="product-cart" aria-label="Product cart" className="bg-white border-2 border-slate-300 rounded-lg p-4 text-black">
@@ -40,13 +42,22 @@ export function ProductCart({ cart, checking, onQuantityChange, onRemove, onClea
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {cart.map(({product, quantity}) => {
+                {cart.map(({product, quantity, preferredRack}) => {
                   const error = cartQuantityError(product, quantity);
                   return (
                     <tr key={product.id}>
                       <td className="p-2 min-w-44">
                         <div className="font-semibold">{product.name}</div>
                         <div className="text-xs">{[product.packing, product.grade, product.manufacturer, product.purity].filter(Boolean).join(' · ')}</div>
+                        {!!product.pickable_positions?.length && <div className="mt-2">
+                          <label className="text-xs font-semibold">Preferred rack
+                            <select disabled={checking} value={preferredRack||''} onChange={e=>onPreferredRackChange(product.id,e.target.value)} className="block border rounded p-1 text-black bg-white w-full">
+                              <option value="">Automatic (FEFO)</option>
+                              {[...new Set(product.pickable_positions.map(p=>p.rack))].map(r=><option key={r} value={r}>{r}</option>)}
+                            </select>
+                          </label>
+                          <div className="text-xs mt-1 font-medium">Pick: {formatRackPositions(selectRackPositions(product.pickable_positions,Number(quantity),preferredRack))||'—'}</div>
+                        </div>}
                         {error && <div className="text-xs font-medium text-red-800 mt-1" role="alert">{error}</div>}
                       </td>
                       <td className="p-2 text-right whitespace-nowrap">{formatCompactNumber(product.available_stock)} {product.unit}</td>

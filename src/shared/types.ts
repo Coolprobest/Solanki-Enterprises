@@ -132,6 +132,7 @@ export type InvoiceStatus = 'DRAFT' | 'FINALIZED' | 'CANCELLED';
 export type PaymentStatus = 'UNPAID' | 'PARTIAL' | 'PAID';
 
 export interface InvoiceItemInput {
+  preferred_rack?: string | null;
   product_id: number | null;
   product_name: string;
   hsn_code: string;

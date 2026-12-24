@@ -1,8 +1,10 @@
-import { importStockRegister } from './stockRegisterImport.ts';
+import { importStockRegister, previewStockRegister, stockRegisterStatus } from './stockRegisterImport.ts';
 import { parseReferencePrice, parseRackPositions } from '../src/shared/stockRegister.ts';
 import crypto from 'crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type Response } from 'express';
-import { db, writeAuditLog } from './db.ts';
+import { db, dbPath, writeAuditLog } from './db.ts';
 import {
   type AuthRequest,
   createSession,
@@ -729,6 +731,18 @@ apiRouter.post('/customers/import', requireAuth, requirePermission('canManageCus
 // PRODUCTS (WITH INTERNAL BATCH & EXPIRY VISIBILITY + STOCK ADJUSTMENT)
 // ============================================================================
 
+apiRouter.get('/stock/racks', requireAuth, (_req, res) => {
+  try {
+    const rows = db.prepare(`SELECT b.rack_name AS rack, b.pack_number AS number, b.product_id, b.qty_remaining,
+      p.name, p.packing, p.grade, p.manufacturer, p.purity,
+      CASE WHEN b.status='ACTIVE' AND (b.expiry_date IS NULL OR b.expiry_date='' OR b.expiry_date>=?) THEN 1 ELSE 0 END AS available
+      FROM inventory_batches b JOIN products p ON p.id=b.product_id
+      WHERE p.is_active=1 AND b.qty_remaining>0 AND b.rack_name IS NOT NULL
+      ORDER BY b.rack_name COLLATE NOCASE,b.pack_number`).all(getTodayIST());
+    res.json({ packs: rows });
+  } catch(err) { handleError(res,err,'Failed to load rack inventory.'); }
+});
+
 apiRouter.get('/products/meta', requireAuth, (_req, res) => {
   try {
     const categories = db.prepare('SELECT id, name FROM product_categories ORDER BY name COLLATE NOCASE ASC').all();
@@ -1080,10 +1094,28 @@ apiRouter.post(
   }
 );
 
-apiRouter.post('/products/import-master', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
+apiRouter.get('/products/import-master/status', requireAuth, requirePermission('canManageProducts'), (_req, res) => {
+  res.json(stockRegisterStatus());
+});
+
+apiRouter.post('/products/import-master/preview', requireAuth, requirePermission('canManageProducts'), async (req, res) => {
   try {
-    res.status(201).json(importStockRegister(req.body?.rows, req.user!, req.body?.archiveProvisional === true));
-  } catch (err) { handleError(res, err, 'Failed to import physical stock register.'); }
+    res.json({rows: await previewStockRegister(req.body?.workbook)});
+  } catch (err) { handleError(res, err, 'Failed to read physical stock workbook.'); }
+});
+
+apiRouter.post('/products/import-master', requireAuth, requirePermission('canManageProducts'), async (req: AuthRequest, res) => {
+  try {
+    const { rows, mode, confirmReplacement } = req.body ?? {};
+    let backupFile: string | undefined;
+    if (mode === 'replace' && confirmReplacement === true) {
+      const backupDir = path.join(path.dirname(dbPath), 'backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      backupFile = 'pre-stock-master-' + new Date().toISOString().replace(/[:.]/g,'-') + '-' + crypto.randomUUID().slice(0,8) + '.db';
+      await db.backup(path.join(backupDir, backupFile));
+    }
+    res.status(201).json({ ...importStockRegister(rows, req.user!, mode, confirmReplacement === true), backupFile });
+  } catch (err) { handleError(res, err, 'Failed to import physical stock register. The existing stock was not changed.'); }
 });
 
 apiRouter.post('/products/import', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {

@@ -1,5 +1,5 @@
 import { invoiceProductFields } from '../shared/productCart.ts';
-import { formatRackPositions } from '../shared/stockRegister.ts';
+import { formatRackPositions, selectRackPositions } from '../shared/stockRegister.ts';
 import { InvoiceRackAllocations } from '../components/InvoiceRackAllocations.tsx';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -199,6 +199,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
         draftToEdit.items.length > 0
           ? draftToEdit.items.map((it) => ({
               product_id: it.product_id,
+              preferred_rack: it.preferred_rack ?? null,
               product_name: it.product_name,
               hsn_code: it.hsn_code,
               gst_rate: it.gst_rate,
@@ -370,7 +371,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   };
 
   const selectProductForRow = (idx: number, p: Product) => {
-    updateItem(idx, invoiceProductFields(p));
+    updateItem(idx, { ...invoiceProductFields(p), preferred_rack: null });
     setActiveProductRow(null);
     setProductFilterActive(false);
   };
@@ -1053,11 +1054,23 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                             Avail: {formatCompactNumber(linkedProduct.available_stock)} {linkedProduct.unit}
                             {linkedProduct.expired_stock > 0 && ` (${linkedProduct.expired_stock} exp)`}
                             <div>Ref: {linkedProduct.reference_price_is_por ? 'POR' : linkedProduct.reference_price == null ? '—' : formatINR(linkedProduct.reference_price)}</div>
-                            {linkedProduct.pickable_positions && !isEditingFinalized && Number.isInteger(item.quantity) && item.quantity > 0 && (() => {
-                              const priorQty = items.slice(0,idx).filter(line=>line.product_id===item.product_id).reduce((sum,line)=>sum+Math.max(0,Number(line.quantity)||0),0);
-                              const pick = linkedProduct.pickable_positions.slice(priorQty,priorQty+item.quantity);
-                              return <div className="whitespace-normal break-words">Suggested pick: {pick.length ? formatRackPositions(pick) : 'No numbered packs available'}{pick.length < item.quantity ? ' (insufficient stock)' : ''}</div>;
-                            })()}
+                            {linkedProduct.pickable_positions && linkedProduct.pickable_positions.length > 0 && !isEditingFinalized && <>
+                              <label className="block text-xs font-semibold mt-2">Preferred rack
+                                <select value={item.preferred_rack || ''} onChange={e=>updateItem(idx,{preferred_rack:e.target.value || null})} className="block w-full mt-1 bg-white border border-slate-400 rounded px-2 py-1 text-black text-xs">
+                                  <option value="">Automatic (FEFO)</option>
+                                  {[...new Set(linkedProduct.pickable_positions.map(p=>p.rack))].map(rack=><option key={rack} value={rack}>{rack}</option>)}
+                                </select>
+                              </label>
+                              {Number.isSafeInteger(item.quantity) && item.quantity > 0 && (() => {
+                                const consumed = new Set<string>();
+                                const positions = linkedProduct.pickable_positions!;
+                                for(const line of items.slice(0,idx).filter(line=>line.product_id===item.product_id)) {
+                                  for(const pos of selectRackPositions(positions.filter(p=>!consumed.has(JSON.stringify([p.rack,p.number]))),line.quantity,line.preferred_rack)) consumed.add(JSON.stringify([pos.rack,pos.number]));
+                                }
+                                const pick = selectRackPositions(positions.filter(p=>!consumed.has(JSON.stringify([p.rack,p.number]))),item.quantity,item.preferred_rack);
+                                return <div className="whitespace-normal break-words mt-1 font-semibold">Stock to retrieve: {pick.length ? formatRackPositions(pick) : 'No numbered packs available'}{pick.length < item.quantity ? ' (insufficient stock)' : ''}<div>Remaining stock: {formatCompactNumber(Math.max(0,linkedProduct.available_stock-consumed.size-item.quantity))} {linkedProduct.unit}</div></div>;
+                              })()}
+                            </>}
                             {isEditingFinalized && linkedProduct.rack_positions && <div>Rack allocation confirmed when the invoice is saved.</div>}
                           </div>
                         )}

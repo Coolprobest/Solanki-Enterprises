@@ -6,6 +6,7 @@ import {
   Users,
   Package,
   PackagePlus,
+  Archive,
   BarChart3,
   Settings,
   LogOut,
@@ -33,6 +34,7 @@ const CreateInvoicePage = lazy(() => import('./pages/CreateInvoicePage.tsx').the
 const InvoiceHistoryPage = lazy(() => import('./pages/InvoiceHistoryPage.tsx').then((module) => ({ default: module.InvoiceHistoryPage })));
 const CustomersPage = lazy(() => import('./pages/CustomersPage.tsx').then((module) => ({ default: module.CustomersPage })));
 const ProductsPage = lazy(() => import('./pages/ProductsPage.tsx').then((module) => ({ default: module.ProductsPage })));
+const RackManagementPage = lazy(() => import('./pages/RackManagementPage.tsx').then((module) => ({ default: module.RackManagementPage })));
 const PurchasesPage = lazy(() => import('./pages/PurchasesPage.tsx').then((module) => ({ default: module.PurchasesPage })));
 const ReportsPage = lazy(() => import('./pages/ReportsPage.tsx').then((module) => ({ default: module.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage.tsx').then((module) => ({ default: module.SettingsPage })));
@@ -43,13 +45,14 @@ type NavKey =
   | 'invoice-history'
   | 'customers'
   | 'products'
+  | 'racks'
   | 'purchases'
   | 'reports'
   | 'settings';
 
 const NAV_KEYS: NavKey[] = [
   'dashboard', 'create-invoice', 'invoice-history', 'customers',
-  'products', 'purchases', 'reports', 'settings',
+  'products', 'racks', 'purchases', 'reports', 'settings',
 ];
 
 function getInitialNav(): NavKey {
@@ -178,13 +181,14 @@ function BillingWorkspaceApp() {
     );
   }
 
-  // Exact 8 requested navigation sections (NO Inventory Management or Batch Management page)
+  // Main navigation
   const navItems: Array<{ key: NavKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { key: 'create-invoice', label: 'Create GST Invoice', icon: FilePlus2 },
     { key: 'invoice-history', label: 'Invoice History', icon: FileText },
     { key: 'customers', label: 'Customers', icon: Users },
     { key: 'products', label: 'Products', icon: Package },
+    { key: 'racks', label: 'Rack Management', icon: Archive },
     { key: 'purchases', label: 'Purchase / Stock In', icon: PackagePlus },
     ...(user.role === 'ADMIN' || user.permissions.canViewReports
       ? [{ key: 'reports' as NavKey, label: 'Reports', icon: BarChart3 }]
@@ -374,6 +378,8 @@ function BillingWorkspaceApp() {
           )}
 
           {activeNav === 'products' && <ProductsPage user={user} notify={notify} cart={cart} setCart={setCart} onCheckout={handleCheckout} />}
+
+          {activeNav === 'racks' && <RackManagementPage notify={notify} />}
 
           {activeNav === 'purchases' && <PurchasesPage user={user} notify={notify} />}
 

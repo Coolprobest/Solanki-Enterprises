@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Upload, Download, X, AlertTriangle, CheckCircle2, Trash2 } from 'lucide-react';
 import { exportRowsToExcel, parseSpreadsheetFile } from '../lib/api.ts';
 
@@ -24,6 +24,9 @@ interface ImportModalProps {
   previewLimit?: number;
   readRows?: (file:File) => Promise<Record<string, any>[]>;
   summarize?: (rows:Record<string, any>[]) => string;
+  controls?: React.ReactNode;
+  commitDisabled?: boolean;
+  commitLabel?: string;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
@@ -39,13 +42,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   onClose,
   headerRow = 0,
   previewLimit = 30,
-  readRows, summarize,
+  readRows, summarize, controls, commitDisabled, commitLabel,
 }) => {
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [fileName, setFileName] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [reading, setReading] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) { setRows([]); setFileName(''); setServerError(null); }
+  }, [open]);
   const validationResults = useMemo(() => {
     const seen = new Set<string>();
     return rows.map((row) => {
@@ -64,6 +71,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setServerError(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    setReading(true);
     try {
       setRows([]); setFileName('');
       const parsed = await (readRows ? readRows(file) : parseSpreadsheetFile(file, headerRow));
@@ -80,7 +88,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       setFileName(file.name);
     } catch (err: any) {
       setServerError(readRows ? err?.message || 'Could not read stock workbook.' : 'Could not read file. Upload a valid .xlsx or .csv spreadsheet.');
-    }
+    } finally { setReading(false); }
     e.target.value = '';
   };
 
@@ -101,7 +109,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   };
 
   const handleCommit = async () => {
-    if (rows.length === 0 || errorRowCount > 0) return;
+    if (rows.length === 0 || errorRowCount > 0 || reading || commitDisabled) return;
     setSubmitting(true);
     setServerError(null);
     try {
@@ -127,6 +135,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            disabled={reading || submitting}
             className="text-slate-400 hover:text-slate-700 p-1"
             aria-label="Close import modal"
           >
@@ -135,15 +144,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         </div>
 
         <div className="p-6 overflow-y-auto flex-1 space-y-4">
+          {controls}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-md p-4">
             <div className="flex items-center gap-3">
               <label className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 cursor-pointer whitespace-nowrap">
                 <Upload className="w-4 h-4" />
-                Select Excel / CSV File
+                {reading ? 'Reading workbook…' : 'Select Excel / CSV File'}
                 <input
                   type="file"
                   accept=".xlsx,.xls,.csv"
                   onChange={handleFile}
+                  disabled={reading || submitting}
                   className="hidden"
                 />
               </label>
@@ -189,7 +200,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
               </div>
 
               {summarize && <p className="font-medium text-xs">{summarize(rows)}</p>}
-              {rows.length > previewLimit && <p className="text-xs text-slate-500">Showing first {previewLimit} rows for preview. Validation covers all {rows.length} rows.</p>}
+              {rows.length > previewLimit && <p className="text-xs text-slate-500">Showing up to {previewLimit} rows, with errors first. Validation covers all {rows.length} rows.</p>}
               <div className="border border-slate-200 rounded-md overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -206,7 +217,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {rows.slice(0, previewLimit).map((row, idx) => {
+                    {rows.map((row, idx) => ({row, idx})).sort((a,b) => Number(validationResults[b.idx].length > 0) - Number(validationResults[a.idx].length > 0)).slice(0, previewLimit).map(({row, idx}) => {
                       const errs = validationResults[idx];
                       const hasErr = errs.length > 0;
                       return (
@@ -253,17 +264,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            disabled={reading || submitting}
             className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
           >
             Cancel
           </button>
           <button
             type="button"
-            disabled={rows.length === 0 || errorRowCount > 0 || submitting}
+            disabled={rows.length === 0 || errorRowCount > 0 || reading || submitting || commitDisabled}
             onClick={handleCommit}
             className="px-4 py-2 text-sm font-medium text-white bg-blue-700 rounded-md hover:bg-blue-800 disabled:opacity-50"
           >
-            {submitting ? 'Importing...' : `Import ${rows.length} Record${rows.length === 1 ? '' : 's'}`}
+            {submitting ? 'Importing...' : commitLabel || `Import ${rows.length} Record${rows.length === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>

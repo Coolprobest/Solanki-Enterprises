@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSheet } from 'read-excel-file/node';
@@ -9,7 +9,7 @@ import type { UserProfile } from '../src/shared/types.ts';
 const temp = mkdtempSync(join(tmpdir(),'solanki-phase7-'));
 process.env.DB_PATH = join(temp,'test.db');
 const {db, initializeDatabase} = await import('../server/db.ts');
-const {importStockRegister} = await import('../server/stockRegisterImport.ts');
+const {importStockRegister, previewStockRegister, stockRegisterStatus} = await import('../server/stockRegisterImport.ts');
 const {getProductStockSummary,getRackPositions,createNumberedStock} = await import('../server/inventory.ts');
 const {saveDraftInvoice,finalizeInvoice,cancelInvoice,editFinalizedInvoice} = await import('../server/invoiceService.ts');
 try {
@@ -19,6 +19,9 @@ try {
   db.prepare("INSERT INTO products(name,stock_provisional,master_code) VALUES ('Old provisional product',1,'OLD')").run();
   const oldId=Number((db.prepare('SELECT id FROM products').get() as any).id);
   db.prepare("INSERT INTO inventory_batches(product_id,batch_number,purchase_date,qty_received,qty_remaining) VALUES (?, 'OLD','2026-01-01',500,500)").run(oldId);
+  db.prepare("INSERT INTO products(name, rack_tracked) VALUES ('Previous manual catalogue',1)").run();
+  const manualId = Number((db.prepare('SELECT id FROM products WHERE name=?').get('Previous manual catalogue') as any).id);
+  db.transaction(()=>createNumberedStock({productId:manualId,batchNumber:'OLD-MANUAL',purchaseDate:'2026-01-01',quantity:1,purchasePrice:0,supplierRef:'Old stock',movementType:'OPENING_STOCK',userId:1,userName:'Tester'},'C-1 1'))();
   assert.throws(()=>parseRackPositions('C-1 1 to 3',2));
   assert.throws(()=>parseRackPositions('C-1 1; c-1 1',2));
   assert.equal(formatRackPositions(parseRackPositions('C-51[A] 1 to 2; C-51[A] 5',3)), 'C-51[A] 1 to 2; C-51[A] 5');
@@ -29,29 +32,36 @@ try {
     ['Historical','C-1 1',1,'500gm','28342990',18,'L.R','Other','','Crossed Out']
   ];
   const verification = fixture ? await readSheet(fixture,'HSN & GST Verification') : [];
-  const rows = stockRowsFromSheets(main,verification);
-  assert.throws(()=>importStockRegister(rows,user,false),/Confirm archiving/);
-  assert.equal((db.prepare('SELECT COUNT(*) n FROM inventory_batches').get() as any).n,1);
-  const imported=importStockRegister(rows,user,true);
+  const rows = fixture ? await previewStockRegister(readFileSync(fixture).toString('base64')) : stockRowsFromSheets(main,verification);
+  assert.deepEqual(rows,stockRowsFromSheets(main,verification));
+  assert.throws(()=>importStockRegister(rows,user,'replace',false),/Confirm archiving/);
+  assert.equal((db.prepare('SELECT COUNT(*) n FROM inventory_batches').get() as any).n,2);
+  const imported=importStockRegister(rows,user,'replace',true);
   console.log('Import result',imported);
   assert.equal(imported.packs,fixture?7047:86);
   assert.equal(imported.historical,fixture?154:1);
-  assert.equal(imported.archived,1);
+  assert.equal(imported.archived,2);
+  assert.equal(getProductStockSummary(oldId).total_stock,0);
+  assert.equal(getProductStockSummary(manualId).total_stock,0);
+  assert.equal(stockRegisterStatus().activeProducts, imported.imported);
   assert.equal((db.prepare('SELECT is_active FROM products WHERE id=?').get(oldId) as any).is_active,0);
   const p = db.prepare("SELECT * FROM products WHERE name='Calcium Nitrate' AND manufacturer='Cosmochem' AND packing='500gm'").get() as any;
   assert.equal(getProductStockSummary(p.id).available_stock,86);
   assert.equal(getRackPositions(p.id),'C-1 1 to 49; C-62 1 to 37');
   const priceRows=rows.map(r=>r.name==='Calcium Nitrate' && r.manufacturer==='Cosmochem' && r.packing==='500gm'?{...r,reference_price:250}:r);
-  const repeat=importStockRegister(priceRows,user,true);
+  const repeat=importStockRegister(priceRows,user,'prices');
   assert.equal(repeat.packs,0);
   assert.equal((db.prepare('SELECT reference_price FROM products WHERE id=?').get(p.id) as any).reference_price,250);
-  const payload = {buyer_name:'Test buyer',buyer_state:'Maharashtra',items:[{product_id:p.id,product_name:'Calcium Nitrate',hsn_code:p.hsn_code,gst_rate:p.gst_rate,quantity:5,rate:312.5,discount_type:'PERCENT' as const,discount_value:0,unit:'Pack'}]};
+  const payload = {buyer_name:'Test buyer',buyer_state:'Maharashtra',items:[{product_id:p.id,product_name:'Calcium Nitrate',hsn_code:p.hsn_code,gst_rate:p.gst_rate,quantity:5,preferred_rack:'C-62',rate:312.5,discount_type:'PERCENT' as const,discount_value:0,unit:'Pack'}]};
   const draft=saveDraftInvoice(payload,user);
   assert.equal(draft.items[0].rate,312.5);
+  assert.equal(draft.items[0].preferred_rack,'C-62');
   assert.equal(getProductStockSummary(p.id).available_stock,86);
   const invoice=await finalizeInvoice({...payload,id:draft.id},user);
   assert.equal(invoice.items[0].rate,312.5);
   assert.equal(invoice.rack_allocations?.length,5);
+  assert.ok(invoice.rack_allocations!.every(a=>a.rack_name==='C-62'));
+  assert.deepEqual(invoice.rack_allocations!.map(a=>a.pack_number),[1,2,3,4,5]);
   assert.equal(getProductStockSummary(p.id).available_stock,81);
   const updated=await editFinalizedInvoice(invoice.id,{...payload,items:[{...payload.items[0],rate:325,quantity:3}]},'Test edit',user);
   assert.equal(updated.items[0].rate,325);
@@ -67,6 +77,10 @@ try {
     let status=200,result:any; const res:any={status(n:number){status=n;return this;},json(v:any){result=v;return this;}};
     await handler({user,body,params,query:{}},res);return {status,result};
   }
+  const racks=await route('get','/stock/racks',{});
+  assert.equal(racks.status,200);
+  assert.equal(racks.result.packs.length, imported.packs);
+  assert.ok(!racks.result.packs.some((row:any)=>row.product_id===manualId));
   const purchase=await route('post','/purchases',{supplier_name:'Test Supplier',supplier_invoice_number:'TEST-001',items:[{product_id:p.id,quantity:2,purchase_rate:100,gst_rate:18,rack_positions:'TEST-PURCHASE 1 to 2'}]});
   assert.equal(purchase.status,201,JSON.stringify(purchase.result));
   assert.equal(purchase.result.purchase.items[0].rack_positions,'TEST-PURCHASE 1 to 2');
@@ -89,6 +103,20 @@ try {
   await assert.rejects(()=>cancelInvoice(second.id,'Occupied rack',user),/another pack now occupies/);
   assert.equal((db.prepare('SELECT status FROM invoices WHERE id=?').get(second.id) as any).status,'FINALIZED');
   assert.equal((db.prepare('PRAGMA integrity_check').get() as any).integrity_check,'ok');
+  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  // Replacement must be all-or-nothing and save a backup before switching stock.
+  const badRows=rows.map((row,i)=>i===0?{...row,quantity:0}:row);
+  assert.throws(()=>importStockRegister(badRows,user,'replace',true));
+  assert.equal(stockRegisterStatus().activeProducts, imported.imported);
+  const oldInvoiceCount=(db.prepare('SELECT COUNT(*) AS n FROM invoices').get() as any).n;
+  const replacement=await route('post','/products/import-master',{rows,mode:'replace',confirmReplacement:true});
+  assert.equal(replacement.status,201,JSON.stringify(replacement.result));
+  assert.equal(replacement.result.packs,imported.packs);
+  assert.equal(stockRegisterStatus().activeProducts,imported.imported);
+  assert.ok(existsSync(join(temp,'backups',replacement.result.backupFile)));
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM invoices').get() as any).n,oldInvoiceCount);
+  assert.equal((await route('get','/stock/racks',{})).result.packs.length,imported.packs);
+  await assert.rejects(()=>cancelInvoice(second.id,'Old stock cancellation',user),/archived stock master/);
   assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
   console.log('Phase 7 integration checks passed');
 } finally { db.close(); rmSync(temp,{recursive:true,force:true}); }

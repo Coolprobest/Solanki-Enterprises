@@ -377,6 +377,7 @@ export function initializeDatabase(): void {
   addColumn('inventory_batches', 'rack_name', 'TEXT');
   addColumn('inventory_batches', 'pack_number', 'INTEGER');
   addColumn('purchase_items', 'rack_positions', 'TEXT');
+  addColumn('invoice_items', 'preferred_rack', 'TEXT');
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_occupied_rack_pack
       ON inventory_batches(rack_name COLLATE NOCASE, pack_number)

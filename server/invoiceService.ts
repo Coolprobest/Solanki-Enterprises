@@ -141,6 +141,7 @@ function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
       err.statusCode = 400;
       throw err;
     }
+    if (item.preferred_rack != null && (typeof item.preferred_rack !== 'string' || item.preferred_rack.length > 120)) throw Object.assign(new Error('Invalid preferred rack.'), {statusCode:400});
     const quantity = Number(item.quantity);
     if (!Number.isFinite(quantity) || quantity < 0 || (isFinalizing && quantity <= 0)) {
       const err: any = new Error(
@@ -185,7 +186,7 @@ function validatePayload(payload: InvoicePayload, isFinalizing: boolean): void {
 
 function enforceProductCatalogFields(items: InvoiceItemInput[]): InvoiceItemInput[] {
   const findProduct = db.prepare(
-    'SELECT id, hsn_code, gst_rate, selling_price FROM products WHERE id = ?'
+    'SELECT id, hsn_code, gst_rate, selling_price FROM products WHERE id = ? AND is_active=1'
   );
   return items.map((item) => {
     if (!item.product_id) return item;
@@ -363,8 +364,8 @@ export function saveDraftInvoice(payload: InvoicePayload, user: UserProfile): In
         invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
         quantity, rate, discount_type, discount_value, discount_per_unit,
         discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
-        igst_amount, unit, final_amount
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        igst_amount, unit, final_amount, preferred_rack
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const item of calc.items) {
@@ -387,7 +388,7 @@ export function saveDraftInvoice(payload: InvoicePayload, user: UserProfile): In
         item.sgst_amount,
         item.igst_amount,
         item.unit,
-        item.final_amount
+        item.final_amount, item.preferred_rack ?? null
       );
     }
 
@@ -608,8 +609,8 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
         invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
         quantity, rate, discount_type, discount_value, discount_per_unit,
         discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
-        igst_amount, unit, final_amount
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        igst_amount, unit, final_amount, preferred_rack
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const item of calc.items) {
@@ -632,7 +633,7 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
         item.sgst_amount,
         item.igst_amount,
         item.unit,
-        item.final_amount
+        item.final_amount, item.preferred_rack ?? null
       );
 
       const invoiceItemId = Number(itemRes.lastInsertRowid);
@@ -645,6 +646,7 @@ export async function finalizeInvoice(payload: InvoicePayload, user: UserProfile
           productId: item.product_id,
           productName: item.product_name,
           quantityNeeded: item.quantity,
+          preferredRack: item.preferred_rack,
           invoiceDate,
           userId: user.id,
           userName: user.name,
@@ -705,7 +707,7 @@ export async function editFinalizedInvoice(
   validatePayload({ ...payload, items }, true);
   for (const item of items) {
     if (item.product_id) {
-      const product = db.prepare('SELECT id FROM products WHERE id = ?').get(item.product_id);
+      const product = db.prepare('SELECT id FROM products WHERE id = ? AND is_active=1').get(item.product_id);
       if (!product) {
         const err: any = new Error(`Selected product for "${item.product_name}" no longer exists.`);
         err.statusCode = 400;
@@ -861,15 +863,15 @@ export async function editFinalizedInvoice(
         invoice_id, serial_no, product_id, product_name, hsn_code, gst_rate,
         quantity, rate, discount_type, discount_value, discount_per_unit,
         discounted_rate, taxable_amount, gst_amount, cgst_amount, sgst_amount,
-        igst_amount, unit, final_amount
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        igst_amount, unit, final_amount, preferred_rack
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const item of calc.items) {
       const inserted = insertItem.run(
         invoiceId, item.serial_no, item.product_id, item.product_name, item.hsn_code,
         item.gst_rate, item.quantity, item.rate, item.discount_type, item.discount_value,
         item.discount_per_unit, item.discounted_rate, item.taxable_amount, item.gst_amount,
-        item.cgst_amount, item.sgst_amount, item.igst_amount, item.unit, item.final_amount
+        item.cgst_amount, item.sgst_amount, item.igst_amount, item.unit, item.final_amount, item.preferred_rack ?? null
       );
       if (item.product_id) {
         allocateStockFEFO({
@@ -878,6 +880,7 @@ export async function editFinalizedInvoice(
           productId: item.product_id,
           productName: item.product_name,
           quantityNeeded: item.quantity,
+          preferredRack: item.preferred_rack,
           invoiceDate,
           userId: user.id,
           userName: user.name,

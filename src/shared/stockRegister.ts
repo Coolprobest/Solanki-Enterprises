@@ -52,3 +52,12 @@ export function parseReferencePrice(value: unknown): { price: number | null; por
 export function stockRegisterKey(row: Record<string, any>): string {
   return JSON.stringify(['name','packing','grade','manufacturer','hsn_code','gst_rate'].map(k => String(row[k] ?? '').trim().replace(/\s+/g,' ').toUpperCase()));
 }
+
+/** Stable preferred-rack ordering, retaining FEFO ordering within each group. */
+export function preferRack<T>(positions: T[], rack: string | null | undefined, key: (position: T) => string | null): T[] {
+  const preferred = String(rack ?? '').trim().toUpperCase();
+  return preferred ? [...positions.filter(p => key(p)?.toUpperCase() === preferred), ...positions.filter(p => key(p)?.toUpperCase() !== preferred)] : positions;
+}
+export function selectRackPositions(positions: RackPosition[], quantity: number, preferred?: string | null): RackPosition[] {
+  return Number.isSafeInteger(quantity) && quantity > 0 ? preferRack(positions, preferred, p => p.rack).slice(0, quantity) : [];
+}
