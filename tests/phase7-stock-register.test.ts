@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readSheet } from 'read-excel-file/node';
+import { stockRowsFromSheets } from '../src/lib/stockWorkbook.ts';
+import { parseRackPositions, formatRackPositions } from '../src/shared/stockRegister.ts';
+import type { UserProfile } from '../src/shared/types.ts';
+const temp = mkdtempSync(join(tmpdir(),'solanki-phase7-'));
+process.env.DB_PATH = join(temp,'test.db');
+const {db, initializeDatabase} = await import('../server/db.ts');
+const {importStockRegister} = await import('../server/stockRegisterImport.ts');
+const {getProductStockSummary,getRackPositions,createNumberedStock} = await import('../server/inventory.ts');
+const {saveDraftInvoice,finalizeInvoice,cancelInvoice,editFinalizedInvoice} = await import('../server/invoiceService.ts');
+try {
+  initializeDatabase(); initializeDatabase();
+  db.prepare("INSERT INTO users(name,email,password_hash,role) VALUES ('Tester','test@example.test','not-a-real-password','ADMIN')").run();
+  const user = {id:1,name:'Tester',role:'ADMIN',permissions:{}} as UserProfile;
+  db.prepare("INSERT INTO products(name,stock_provisional,master_code) VALUES ('Old provisional product',1,'OLD')").run();
+  const oldId=Number((db.prepare('SELECT id FROM products').get() as any).id);
+  db.prepare("INSERT INTO inventory_batches(product_id,batch_number,purchase_date,qty_received,qty_remaining) VALUES (?, 'OLD','2026-01-01',500,500)").run(oldId);
+  assert.throws(()=>parseRackPositions('C-1 1 to 3',2));
+  assert.throws(()=>parseRackPositions('C-1 1; c-1 1',2));
+  assert.equal(formatRackPositions(parseRackPositions('C-51[A] 1 to 2; C-51[A] 5',3)), 'C-51[A] 1 to 2; C-51[A] 5');
+  const fixture = process.argv[2];
+  const main = fixture ? await readSheet(fixture) : [
+    ['Chemical Name (As Written)','Rack Position','Stock Quantity','Packing / Weight','HSN Code','GST %','Grade','Manufacturer','Reference Price','Status'],
+    ['Calcium Nitrate','C-1 1 to 49; C-62 1 to 37',86,'500gm','28342990',18,'L.R','Cosmochem',250,'Active'],
+    ['Historical','C-1 1',1,'500gm','28342990',18,'L.R','Other','','Crossed Out']
+  ];
+  const verification = fixture ? await readSheet(fixture,'HSN & GST Verification') : [];
+  const rows = stockRowsFromSheets(main,verification);
+  assert.throws(()=>importStockRegister(rows,user,false),/Confirm archiving/);
+  assert.equal((db.prepare('SELECT COUNT(*) n FROM inventory_batches').get() as any).n,1);
+  const imported=importStockRegister(rows,user,true);
+  console.log('Import result',imported);
+  assert.equal(imported.packs,fixture?7047:86);
+  assert.equal(imported.historical,fixture?154:1);
+  assert.equal(imported.archived,1);
+  assert.equal((db.prepare('SELECT is_active FROM products WHERE id=?').get(oldId) as any).is_active,0);
+  const p = db.prepare("SELECT * FROM products WHERE name='Calcium Nitrate' AND manufacturer='Cosmochem' AND packing='500gm'").get() as any;
+  assert.equal(getProductStockSummary(p.id).available_stock,86);
+  assert.equal(getRackPositions(p.id),'C-1 1 to 49; C-62 1 to 37');
+  const priceRows=rows.map(r=>r.name==='Calcium Nitrate' && r.manufacturer==='Cosmochem' && r.packing==='500gm'?{...r,reference_price:250}:r);
+  const repeat=importStockRegister(priceRows,user,true);
+  assert.equal(repeat.packs,0);
+  assert.equal((db.prepare('SELECT reference_price FROM products WHERE id=?').get(p.id) as any).reference_price,250);
+  const payload = {buyer_name:'Test buyer',buyer_state:'Maharashtra',items:[{product_id:p.id,product_name:'Calcium Nitrate',hsn_code:p.hsn_code,gst_rate:p.gst_rate,quantity:5,rate:312.5,discount_type:'PERCENT' as const,discount_value:0,unit:'Pack'}]};
+  const draft=saveDraftInvoice(payload,user);
+  assert.equal(draft.items[0].rate,312.5);
+  assert.equal(getProductStockSummary(p.id).available_stock,86);
+  const invoice=await finalizeInvoice({...payload,id:draft.id},user);
+  assert.equal(invoice.items[0].rate,312.5);
+  assert.equal(invoice.rack_allocations?.length,5);
+  assert.equal(getProductStockSummary(p.id).available_stock,81);
+  const updated=await editFinalizedInvoice(invoice.id,{...payload,items:[{...payload.items[0],rate:325,quantity:3}]},'Test edit',user);
+  assert.equal(updated.items[0].rate,325);
+  assert.equal(updated.rack_allocations?.length,3);
+  assert.equal(getProductStockSummary(p.id).available_stock,83);
+  await cancelInvoice(invoice.id,'Test cancellation',user);
+  assert.equal(getProductStockSummary(p.id).available_stock,86);
+  const {apiRouter}=await import('../server/routes.ts');
+  async function route(method:string,path:string,body:any,params:Record<string,string>={}) {
+    const layer=apiRouter.stack.find((l:any)=>l.route?.path===path && l.route.methods[method]);
+    assert.ok(layer,'API route missing: '+path);
+    const handler=(layer as any).route.stack.at(-1).handle;
+    let status=200,result:any; const res:any={status(n:number){status=n;return this;},json(v:any){result=v;return this;}};
+    await handler({user,body,params,query:{}},res);return {status,result};
+  }
+  const purchase=await route('post','/purchases',{supplier_name:'Test Supplier',supplier_invoice_number:'TEST-001',items:[{product_id:p.id,quantity:2,purchase_rate:100,gst_rate:18,rack_positions:'TEST-PURCHASE 1 to 2'}]});
+  assert.equal(purchase.status,201,JSON.stringify(purchase.result));
+  assert.equal(purchase.result.purchase.items[0].rack_positions,'TEST-PURCHASE 1 to 2');
+  assert.equal(getProductStockSummary(p.id).available_stock,88);
+  const conflict=await route('post','/purchases',{supplier_name:'Test Supplier',supplier_invoice_number:'TEST-002',items:[{product_id:p.id,quantity:2,purchase_rate:100,gst_rate:18,rack_positions:'TEST-PURCHASE 1 to 2'}]});
+  assert.equal(conflict.status,400);
+  assert.equal(getProductStockSummary(p.id).available_stock,88);
+  const update=await route('put','/products/:id',{...p,reference_price:275},{id:String(p.id)});
+  assert.equal(update.status,200,JSON.stringify(update.result));
+  assert.equal(update.result.product.reference_price,275);
+  const receive={productId:p.id,batchNumber:'NEW',purchaseDate:'2026-12-24',quantity:2,purchasePrice:50,supplierRef:'Test',movementType:'PURCHASE' as const,userId:1,userName:'Tester'};
+  assert.throws(()=>db.transaction(()=>createNumberedStock(receive,'C-1 1 to 2'))(),/already occupied/);
+  db.transaction(()=>createNumberedStock(receive,'TEST-RACK 1 to 2'))();
+  assert.equal(getProductStockSummary(p.id).available_stock,90);
+  assert.equal(getRackPositions(p.id).includes('TEST-RACK 1 to 2'),true);
+  // Reusing a sold rack number must not allow cancelling into an occupied location.
+  const second = await finalizeInvoice({...payload,items:[{...payload.items[0],quantity:1}]},user);
+  const taken=second.rack_allocations![0];
+  db.transaction(()=>createNumberedStock({...receive,quantity:1},taken.rack_name+' '+taken.pack_number))();
+  await assert.rejects(()=>cancelInvoice(second.id,'Occupied rack',user),/another pack now occupies/);
+  assert.equal((db.prepare('SELECT status FROM invoices WHERE id=?').get(second.id) as any).status,'FINALIZED');
+  assert.equal((db.prepare('PRAGMA integrity_check').get() as any).integrity_check,'ok');
+  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
+  console.log('Phase 7 integration checks passed');
+} finally { db.close(); rmSync(temp,{recursive:true,force:true}); }

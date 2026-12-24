@@ -1,3 +1,5 @@
+import { formatRackPositions } from '../shared/stockRegister.ts';
+import { InvoiceRackAllocations } from '../components/InvoiceRackAllocations.tsx';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -254,7 +256,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
           (p.packing || '').toLowerCase().includes(q) ||
           (p.grade || '').toLowerCase().includes(q) ||
           (p.purity || '').toLowerCase().includes(q) ||
-          (p.category || '').toLowerCase().includes(q)
+          (p.category || '').toLowerCase().includes(q) || (p.manufacturer || '').toLowerCase().includes(q) || (p.rack_positions || '').toLowerCase().includes(q)
       )
       .slice(0, 100);
   }, [activeProductRow, items, productFilterActive, sortedProducts]);
@@ -360,7 +362,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
   const selectProductForRow = (idx: number, p: Product) => {
     updateItem(idx, {
       product_id: p.id,
-      product_name: [p.name, p.packing ? `(${p.packing})` : '', p.purity ? `Purity: ${p.purity}` : ''].filter(Boolean).join(' · '),
+      product_name: [p.name, p.packing ? `(${p.packing})` : '', p.purity ? `Purity: ${p.purity}` : '', p.grade || '', p.manufacturer || ''].filter(Boolean).join(' · '),
       hsn_code: p.hsn_code,
       gst_rate: p.gst_rate,
       rate: p.reference_price ?? p.selling_price,
@@ -591,6 +593,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
           </div>
         </div>
 
+        <InvoiceRackAllocations invoice={finalizedInvoice}/>
         <div className="overflow-x-auto bg-slate-200/70 p-4 rounded-lg border border-slate-200 print:p-0 print:bg-white print:border-0">
           <InvoicePrintView invoice={finalizedInvoice} />
         </div>
@@ -1046,6 +1049,13 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                           >
                             Avail: {formatCompactNumber(linkedProduct.available_stock)} {linkedProduct.unit}
                             {linkedProduct.expired_stock > 0 && ` (${linkedProduct.expired_stock} exp)`}
+                            <div>Ref: {linkedProduct.reference_price_is_por ? 'POR' : linkedProduct.reference_price == null ? '—' : formatINR(linkedProduct.reference_price)}</div>
+                            {linkedProduct.pickable_positions && !isEditingFinalized && Number.isInteger(item.quantity) && item.quantity > 0 && (() => {
+                              const priorQty = items.slice(0,idx).filter(line=>line.product_id===item.product_id).reduce((sum,line)=>sum+Math.max(0,Number(line.quantity)||0),0);
+                              const pick = linkedProduct.pickable_positions.slice(priorQty,priorQty+item.quantity);
+                              return <div className="whitespace-normal break-words">Suggested pick: {pick.length ? formatRackPositions(pick) : 'No numbered packs available'}{pick.length < item.quantity ? ' (insufficient stock)' : ''}</div>;
+                            })()}
+                            {isEditingFinalized && linkedProduct.rack_positions && <div>Rack allocation confirmed when the invoice is saved.</div>}
                           </div>
                         )}
                       </td>
@@ -1076,7 +1086,7 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                         <input
                           type="number"
                           min={0}
-                          step="any"
+                          step={linkedProduct?.rack_tracked ? 1 : "any"}
                           value={item.quantity}
                           onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })}
                           className={`w-full px-2 py-1.5 border rounded text-xs font-mono text-right focus:outline-none focus:border-blue-600 ${
@@ -1415,7 +1425,8 @@ export const CreateInvoicePage: React.FC<CreateInvoicePageProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-slate-900 whitespace-normal break-words">{p.name} {p.packing ? `· ${p.packing}` : ''}</div>
                           <div className="text-[11px] text-slate-500 font-mono whitespace-normal break-words">
-                            Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'} · Purity {p.purity || '—'} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
+                            {[p.grade,p.manufacturer,p.purity ? `Purity: ${p.purity}` : ''].filter(Boolean).join(' · ')} · HSN {p.hsn_code || '—'} · GST {p.gst_rate}% · Ref {p.reference_price_is_por ? 'POR' : p.reference_price == null ? '—' : formatINR(p.reference_price)}
+                            {p.rack_positions && <div>Rack: {p.rack_positions}</div>}
                           </div>
                         </div>
                       </div>

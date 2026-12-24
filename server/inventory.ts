@@ -1,3 +1,4 @@
+import { parseRackPositions, formatRackPositions, type RackPosition } from '../src/shared/stockRegister.ts';
 import { db, writeAuditLog } from './db.ts';
 import { getTodayIST, round2, roundQuantity } from '../src/shared/gst.ts';
 import type { ProductBatch } from '../src/shared/types.ts';
@@ -86,6 +87,40 @@ export function getProductBatches(productId: number, todayIST = getTodayIST()): 
   });
 }
 
+export function getPickableRackPositions(productId: number): RackPosition[] {
+  return db.prepare(`SELECT rack_name AS rack, pack_number AS number FROM inventory_batches
+    WHERE product_id = ? AND qty_remaining > 0 AND rack_name IS NOT NULL AND status = 'ACTIVE'
+      AND (expiry_date IS NULL OR expiry_date = '' OR expiry_date >= ?)
+    ORDER BY CASE WHEN expiry_date IS NULL OR expiry_date = '' THEN 1 ELSE 0 END,
+      expiry_date, purchase_date, id`).all(productId,getTodayIST()) as RackPosition[];
+}
+export function getRackPositions(productId: number): string {
+  const positions = db.prepare('SELECT rack_name AS rack, pack_number AS number FROM inventory_batches WHERE product_id = ? AND qty_remaining > 0 AND rack_name IS NOT NULL ORDER BY rack_name, pack_number').all(productId) as RackPosition[];
+  return formatRackPositions(positions);
+}
+
+function rackError(message: string): never {
+  throw Object.assign(new Error(message), {statusCode: 400});
+}
+
+export function createNumberedStock(params: Parameters<typeof createBatchFromPurchase>[0], locations: unknown): void {
+  let positions: RackPosition[];
+  try { positions = parseRackPositions(locations, params.quantity); }
+  catch (err: any) { rackError(err.message); }
+  const occupied = db.prepare('SELECT id FROM inventory_batches WHERE rack_name = ? COLLATE NOCASE AND pack_number = ? AND qty_remaining > 0');
+  for (const pos of positions) {
+    if (occupied.get(pos.rack, pos.number)) rackError(`Rack position ${pos.rack} ${pos.number} is already occupied.`);
+    createBatchFromPurchase({...params, quantity:1, rackName:pos.rack, packNumber:pos.number});
+  }
+}
+
+function assertRestorableRack(batchId: number): void {
+  const b = db.prepare('SELECT rack_name, pack_number FROM inventory_batches WHERE id = ?').get(batchId) as any;
+  if (b?.rack_name && db.prepare('SELECT id FROM inventory_batches WHERE rack_name = ? COLLATE NOCASE AND pack_number = ? AND qty_remaining > 0 AND id != ?').get(b.rack_name, b.pack_number, batchId)) {
+    rackError(`Cannot restore ${b.rack_name} ${b.pack_number}: another pack now occupies this position. Resolve the rack conflict first.`);
+  }
+}
+
 export function createBatchFromPurchase(params: {
   productId: number;
   batchNumber: string;
@@ -100,6 +135,8 @@ export function createBatchFromPurchase(params: {
   userId: number | null;
   userName: string;
   reason?: string;
+  rackName?: string;
+  packNumber?: number;
 }): number {
   const todayIST = getTodayIST();
   const cleanExpiry = params.expiryDate && params.expiryDate.trim() ? params.expiryDate.trim() : null;
@@ -109,8 +146,8 @@ export function createBatchFromPurchase(params: {
   const res = db.prepare(`
     INSERT INTO inventory_batches (
       product_id, batch_number, mfg_date, expiry_date, purchase_date,
-      qty_received, qty_remaining, purchase_price, supplier_ref, purchase_id, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      qty_received, qty_remaining, purchase_price, supplier_ref, purchase_id, status, rack_name, pack_number
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     params.productId,
     (params.batchNumber || '').trim() || `BATCH-${params.purchaseDate.replace(/-/g, '')}`,
@@ -122,7 +159,7 @@ export function createBatchFromPurchase(params: {
     round2(params.purchasePrice),
     params.supplierRef,
     params.purchaseId ?? null,
-    status
+    status, params.rackName ?? null, params.packNumber ?? null
   );
 
   const batchId = Number(res.lastInsertRowid);
@@ -167,7 +204,7 @@ export function allocateStockFEFO(params: {
   const expiryCutoff = todayIST;
 
   const activeBatches = db.prepare(`
-    SELECT id, batch_number, qty_remaining, expiry_date
+    SELECT id, batch_number, qty_remaining, expiry_date, rack_name, pack_number
     FROM inventory_batches
     WHERE product_id = ?
       AND qty_remaining > 0
@@ -183,6 +220,8 @@ export function allocateStockFEFO(params: {
     batch_number: string;
     qty_remaining: number;
     expiry_date: string | null;
+    rack_name: string | null;
+    pack_number: number | null;
   }>;
 
   const totalAvailable = roundQuantity(activeBatches.reduce((sum, b) => sum + b.qty_remaining, 0));
@@ -209,12 +248,16 @@ export function allocateStockFEFO(params: {
     throw err;
   }
 
+  const product = db.prepare('SELECT is_active, rack_tracked FROM products WHERE id = ?').get(params.productId) as any;
+  if (!product?.is_active) rackError('This archived product cannot be used for new stock deductions.');
+  if ((product.rack_tracked || activeBatches.some(b => b.rack_name)) && !Number.isSafeInteger(params.quantityNeeded)) rackError('Numbered stock must be sold in whole packs.');
   let remainingToAllocate = needed;
   const allocations: Array<{ batchId: number; batchNumber: string; allocated: number }> = [];
 
   for (const batch of activeBatches) {
     if (remainingToAllocate <= 1e-9) break;
     const take = roundQuantity(Math.min(batch.qty_remaining, remainingToAllocate));
+    if(batch.rack_name && take !== 1) rackError('Numbered packs cannot be partially allocated.');
     const newRemaining = roundQuantity(Math.max(0, batch.qty_remaining - take));
     const newStatus = newRemaining <= 1e-9 ? 'EXHAUSTED' : 'ACTIVE';
 
@@ -233,7 +276,7 @@ export function allocateStockFEFO(params: {
       params.invoiceItemId,
       params.productId,
       batch.id,
-      batch.batch_number,
+      batch.rack_name ? `${batch.rack_name} ${batch.pack_number}` : batch.batch_number,
       take
     );
 
@@ -247,7 +290,7 @@ export function allocateStockFEFO(params: {
       batch.id,
       -take,
       params.invoiceId,
-      `Allocated from batch ${batch.batch_number} for invoice`,
+      `Allocated from ${batch.rack_name ? `${batch.rack_name} ${batch.pack_number}` : batch.batch_number} for invoice`,
       params.userId,
       params.userName
     );
@@ -292,6 +335,7 @@ export function reverseInvoiceStockAllocations(params: {
   }>;
 
   for (const alloc of allocations) {
+    assertRestorableRack(alloc.batch_id);
     const newQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
     const isExpired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
     const newStatus = isExpired ? 'EXPIRED' : 'ACTIVE';
@@ -354,6 +398,7 @@ export function reverseInvoiceStockAllocationsForEdit(params: {
   }>;
 
   for (const alloc of allocations) {
+    assertRestorableRack(alloc.batch_id);
     const nextQty = roundQuantity(alloc.qty_remaining + alloc.quantity_allocated);
     const expired = Boolean(alloc.expiry_date && alloc.expiry_date < todayIST);
     db.prepare('UPDATE inventory_batches SET qty_remaining = ?, status = ? WHERE id = ?').run(
@@ -384,6 +429,7 @@ export function adjustProductStock(params: {
   batchId?: number | null;
   quantityChange: number;
   batchNumber?: string;
+  rackPositions?: string;
   expiryDate?: string | null;
   purchasePrice?: number;
   reason: string;
@@ -408,13 +454,15 @@ export function adjustProductStock(params: {
   }
 
   const tx = db.transaction(() => {
-    const product = db.prepare('SELECT id, name, purchase_price FROM products WHERE id = ?').get(params.productId) as any;
+    const product = db.prepare('SELECT id, name, purchase_price, rack_tracked, is_active FROM products WHERE id = ?').get(params.productId) as any;
     if (!product) {
       const err: any = new Error('Product not found.');
       err.statusCode = 404;
       throw err;
     }
 
+    if (!product.is_active) rackError('Archived product cannot be adjusted.');
+    if (product.rack_tracked && !Number.isSafeInteger(params.quantityChange)) rackError('Numbered stock requires whole packs.');
     const todayIST = getTodayIST();
 
     if (params.batchId) {
@@ -427,6 +475,8 @@ export function adjustProductStock(params: {
         err.statusCode = 404;
         throw err;
       }
+      if (batch.rack_name && (change !== -1 || batch.qty_remaining !== 1)) rackError('Select one occupied numbered pack to remove. To add stock, enter new rack numbers.');
+      if (product.rack_tracked && change > 0) rackError('To add stock, select New Batch and enter rack numbers.');
       const nextQty = roundQuantity(batch.qty_remaining + change);
       if (nextQty < 0) {
         const err: any = new Error(`Adjustment would make batch ${batch.batch_number} stock negative (current: ${batch.qty_remaining}).`);
@@ -447,7 +497,7 @@ export function adjustProductStock(params: {
         ) VALUES (?, ?, 'ADJUSTMENT', ?, 'MANUAL_ADJUSTMENT', ?, ?, ?, ?)
       `).run(params.productId, batch.id, change, batch.id, params.reason.trim(), params.userId, params.userName);
     } else if (change > 0) {
-      createBatchFromPurchase({
+      createNumberedStock({
         productId: params.productId,
         batchNumber: (params.batchNumber || '').trim() || `ADJ-${todayIST.replace(/-/g, '')}`,
         expiryDate: params.expiryDate || null,
@@ -459,7 +509,7 @@ export function adjustProductStock(params: {
         userId: params.userId,
         userName: params.userName,
         reason: params.reason.trim(),
-      });
+      }, params.rackPositions);
     } else {
       // Negative adjustment without specifying a batch: deduct using FEFO from active batches
       const needed = Math.abs(change);
@@ -472,7 +522,7 @@ export function adjustProductStock(params: {
         throw err;
       }
       const batches = db.prepare(`
-        SELECT id, batch_number, qty_remaining
+        SELECT id, batch_number, qty_remaining, rack_name, pack_number
         FROM inventory_batches
         WHERE product_id = ? AND qty_remaining > 0 AND status = 'ACTIVE'
           AND (expiry_date IS NULL OR expiry_date = '' OR expiry_date >= ?)
@@ -485,6 +535,7 @@ export function adjustProductStock(params: {
       for (const b of batches) {
         if (rem <= 1e-9) break;
         const take = roundQuantity(Math.min(b.qty_remaining, rem));
+        if (b.rack_name && take !== 1) rackError('Numbered stock must be removed in whole packs.');
         const nextQty = roundQuantity(b.qty_remaining - take);
         db.prepare('UPDATE inventory_batches SET qty_remaining = ?, status = ? WHERE id = ?').run(
           nextQty,

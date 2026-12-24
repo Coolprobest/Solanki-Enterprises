@@ -352,6 +352,9 @@ export function initializeDatabase(): void {
     ['reference_price', 'REAL'],
     ['reference_price_is_por', 'INTEGER NOT NULL DEFAULT 0'],
     ['stock_provisional', 'INTEGER NOT NULL DEFAULT 0'],
+    ['manufacturer', 'TEXT'],
+    ['physical_stock_key', 'TEXT'],
+    ['rack_tracked', 'INTEGER NOT NULL DEFAULT 0'],
   ];
   for (const [column, definition] of productMigrations) {
     if (!productColumns.has(column)) {
@@ -364,6 +367,25 @@ export function initializeDatabase(): void {
     CREATE INDEX IF NOT EXISTS idx_products_supplier_code ON products(supplier_code);
     CREATE INDEX IF NOT EXISTS idx_products_cas_number ON products(cas_number);
     CREATE INDEX IF NOT EXISTS idx_products_packing_code ON products(packing_code);
+  `);
+
+  // Phase 7: numbered physical packs. A numbered batch represents one pack.
+  const addColumn = (table: string, col: string, definition: string) => {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{name:string}>;
+    if (!columns.some(c => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition}`);
+  };
+  addColumn('inventory_batches', 'rack_name', 'TEXT');
+  addColumn('inventory_batches', 'pack_number', 'INTEGER');
+  addColumn('purchase_items', 'rack_positions', 'TEXT');
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_occupied_rack_pack
+      ON inventory_batches(rack_name COLLATE NOCASE, pack_number)
+      WHERE rack_name IS NOT NULL AND pack_number IS NOT NULL AND qty_remaining > 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_physical_stock_key
+      ON products(physical_stock_key) WHERE physical_stock_key IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS historical_stock_register (
+      identity TEXT PRIMARY KEY, row_json TEXT NOT NULL, imported_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
   // Seed default Solanki Enterprises business settings if absent

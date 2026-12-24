@@ -1,3 +1,5 @@
+import { parseStockWorkbook } from '../lib/stockWorkbook.ts';
+import { parseRackPositions, parseReferencePrice } from '../shared/stockRegister.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X } from 'lucide-react';
 import { apiRequest, exportRowsToExcel } from '../lib/api.ts';
@@ -16,7 +18,8 @@ const emptyProductForm = {
   category: 'Laboratory Chemicals',
   hsn_code: '',
   gst_rate: 18,
-  unit: 'Lit',
+  unit: 'Pack',
+  manufacturer: '', grade: '', packing: '', reference_price: '', opening_rack_positions: '',
   selling_price: 0,
   purchase_price: 0,
   min_stock_threshold: 5,
@@ -28,17 +31,16 @@ const emptyProductForm = {
 };
 
 const PRODUCT_IMPORT_COLUMNS: ImportColumnDef[] = [
-  { key: 'name', label: 'Name', required: true, example: 'ACETONE' },
-  { key: 'purity', label: 'Purity', example: '99.5%' },
-  { key: 'grade', label: 'Grade', example: 'AR' },
-  { key: 'cas_number', label: 'CAS No.', example: '67-64-1' },
-  { key: 'supplier_code', label: 'Code', example: '00001' },
-  { key: 'packing_code', label: 'Packing Code', example: '0500M' },
-  { key: 'master_code', label: '10 Digit Code', required: true, example: '000010500M' },
-  { key: 'packing', label: 'Packing', required: true, example: '500 ml' },
-  { key: 'reference_price', label: 'Price (INR)', example: '250.00 or POR' },
-  { key: 'hsn_code', label: 'HSN CODE', example: '29141100' },
-  { key: 'gst_rate', label: 'GST%', required: true, example: '18' },
+  {key:'name',label:'Chemical Name (As Written)',required:true,example:'Calcium Nitrate'},
+  {key:'rack_positions',label:'Rack Position',required:true,example:'C-1 1 to 5'},
+  {key:'quantity',label:'Stock Quantity',required:true,example:'5'},
+  {key:'packing',label:'Packing / Weight',required:true,example:'500gm'},
+  {key:'hsn_code',label:'HSN Code',required:true,example:'28342990'},
+  {key:'gst_rate',label:'GST %',required:true,example:'18'},
+  {key:'grade',label:'Grade',example:'L.R'},
+  {key:'manufacturer',label:'Manufacturer',example:'Cosmochem'},
+  {key:'reference_price',label:'Reference Price',example:'250.00'},
+  {key:'status',label:'Status',required:true,example:'Active'},
 ];
 
 export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
@@ -71,6 +73,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
     batch_id: '',
     quantity_change: '',
     batch_number: '',
+    rack_positions: '',
     expiry_date: '',
     reason: '',
   });
@@ -138,6 +141,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
     setEditingId(p.id);
     setForm({
       name: p.name,
+      manufacturer: p.manufacturer || '', grade: p.grade || '', packing: p.packing || '', reference_price: p.reference_price_is_por ? 'POR' : String(p.reference_price ?? ''), opening_rack_positions: '',
       description: p.description,
       category: p.category,
       hsn_code: p.hsn_code,
@@ -190,12 +194,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
           batch_id: adjustForm.batch_id ? Number(adjustForm.batch_id) : null,
           quantity_change: Number(adjustForm.quantity_change),
           batch_number: adjustForm.batch_number,
+          rack_positions: adjustForm.rack_positions,
           expiry_date: adjustForm.expiry_date || null,
           reason: adjustForm.reason,
         },
       });
       notify('success', 'Stock adjusted and logged in audit trail.');
-      setAdjustForm({ batch_id: '', quantity_change: '', batch_number: '', expiry_date: '', reason: '' });
+      setAdjustForm({ batch_id: '', quantity_change: '', batch_number: '', rack_positions: '', expiry_date: '', reason: '' });
       setAdjustOpen(false);
       loadProducts();
       openDetail(detailData.product.id);
@@ -223,6 +228,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
   const handleExport = () => {
     const rows = products.map((p) => ({
       'Product Name': p.name,
+      Manufacturer: p.manufacturer || '',
+      'Rack Position': p.rack_positions || '',
       Purity: p.purity || '',
       Grade: p.grade || '',
       'CAS No.': p.cas_number || '',
@@ -296,7 +303,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, 10-digit code, supplier code, CAS, grade or packing..."
+            placeholder="Search chemical, rack, make, grade, HSN or packing..."
             className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
           />
         </div>
@@ -327,6 +334,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                 <th className="py-2.5 px-3 text-right font-medium">GST %</th>
                 <th className="py-2.5 px-3 text-right font-medium">Reference Price</th>
                 <th className="py-2.5 px-3 text-right font-medium">Default Rate</th>
+                <th className="py-2.5 px-3 text-left font-medium">Rack / Pack Numbers</th>
                 <th className="py-2.5 px-3 text-right font-medium">Available Stock</th>
                 <th className="py-2.5 px-3 text-left font-medium">Nearest Expiry</th>
                 <th className="py-2.5 px-4 text-right font-medium">Actions</th>
@@ -335,13 +343,13 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
             <tbody className="divide-y divide-slate-200 tabular-nums">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-500">
+                  <td colSpan={10} className="py-8 text-center text-slate-500">
                     Loading products...
                   </td>
                 </tr>
               ) : products.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-slate-500">
+                  <td colSpan={10} className="py-10 text-center text-slate-500">
                     No products found. Add chemicals/glassware or import from Excel/CSV.
                   </td>
                 </tr>
@@ -353,11 +361,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                       <td className="py-2.5 px-4">
                         <div className="font-medium text-slate-900">{p.name}</div>
                         <div className="text-[11px] text-slate-500">
-                          {p.packing || '—'} · {p.purity || ''} {p.grade || ''}
+                          {[p.packing,p.grade,p.manufacturer,p.purity].filter(Boolean).join(' · ') || '—'}
                         </div>
-                        <div className="text-[10px] text-slate-400 font-mono">
-                          Code {p.master_code || p.supplier_code || '—'} · CAS {p.cas_number || '—'}
-                        </div>
+
                       </td>
                       <td className="py-2.5 px-3 text-slate-600">{p.category}</td>
                       <td className="py-2.5 px-3 font-mono text-slate-700">{p.hsn_code || '—'}</td>
@@ -368,6 +374,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                       <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900">
                         {formatINR(p.selling_price)}/{p.unit}
                       </td>
+                      <td className="py-2.5 px-3 font-mono max-w-64 break-words">{p.rack_positions || '—'}</td>
                       <td className="py-2.5 px-3 text-right font-mono">
                         <span
                           className={`font-semibold ${
@@ -476,6 +483,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                 />
               </div>
 
+              {([['manufacturer','Manufacturer'],['grade','Grade'],['packing','Packing / Weight'],['reference_price','Reference Price (₹ or POR)']] as const).map(([key,label]) => (
+                <div key={key}><label className="block text-xs font-medium mb-1">{label}</label>
+                  <input type="text" value={form[key]} onChange={e=>setForm({...form,[key]:e.target.value})} className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm" />
+                </div>
+              ))}
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Category</label>
                 <input
@@ -616,7 +628,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Opening Batch No.
+                      Opening Batch No. (optional)
                     </label>
                     <input
                       type="text"
@@ -640,6 +652,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                 </div>
               )}
 
+              {!editingId && form.opening_stock > 0 && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium mb-1">Rack / Pack Numbers (required for opening stock)</label>
+                  <input required value={form.opening_rack_positions} onChange={e=>setForm({...form,opening_rack_positions:e.target.value})} placeholder="C-1 1 to 5; C-2 10" className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm" />
+                </div>
+              )}
               <div className="sm:col-span-2 flex justify-end gap-2 pt-3">
                 <button
                   type="button"
@@ -669,7 +687,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
               <div>
                 <h2 className="text-lg font-semibold text-slate-900">{detailData.product.name}</h2>
                 <p className="text-xs text-slate-500 mt-0.5 font-mono">
-                  {detailData.product.category} · HSN {detailData.product.hsn_code || '—'} · GST{' '}
+                  {[detailData.product.manufacturer,detailData.product.grade,detailData.product.packing].filter(Boolean).join(' · ')} · {detailData.product.category} · HSN {detailData.product.hsn_code || '—'} · GST{' '}
                   {detailData.product.gst_rate}% · Unit: {detailData.product.unit}
                 </p>
               </div>
@@ -760,9 +778,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white"
                       >
                         <option value="">New Batch (+) / Auto FEFO (-)</option>
-                        {detailData.batches.map((b) => (
+                        {detailData.batches.filter(b=>b.qty_remaining>0).map((b) => (
                           <option key={b.id} value={b.id}>
-                            {b.batch_number} (Rem: {b.qty_remaining})
+                            {b.rack_name ? `${b.rack_name} ${b.pack_number}` : b.batch_number} (Rem: {b.qty_remaining})
                           </option>
                         ))}
                       </select>
@@ -780,6 +798,10 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                       />
                     </div>
                   </div>
+                  {Number(adjustForm.quantity_change)>0 && !adjustForm.batch_id && <div>
+                    <label className="block text-xs font-medium mb-1">Rack / Pack Numbers</label>
+                    <input required value={adjustForm.rack_positions} onChange={e=>setAdjustForm({...adjustForm,rack_positions:e.target.value})} placeholder="C-1 1 to 5" className="w-full px-2.5 py-1.5 border rounded text-xs"/>
+                  </div>}
                   <div>
                     <label className="block text-[11px] font-medium text-slate-700 mb-1">
                       Reason for Adjustment <span className="text-red-600">*</span>
@@ -860,7 +882,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                         detailData.batches.map((b) => (
                           <tr key={b.id}>
                             <td className="py-2 px-3 font-mono font-medium text-slate-900">
-                              {b.batch_number}
+                              {b.rack_name ? `${b.rack_name} ${b.pack_number}` : b.batch_number}
                               <div className="text-[10px] font-sans text-slate-500">{b.supplier_ref}</div>
                             </td>
                             <td className="py-2 px-3 font-mono text-slate-600">
@@ -998,7 +1020,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
                         detailData.movements.map((m: any) => (
                           <tr key={m.id}>
                             <td className="py-2 px-3 font-medium">{m.movement_type.replace(/_/g, ' ')}</td>
-                            <td className="py-2 px-3 font-mono text-slate-600">{m.batch_number || '—'}</td>
+                            <td className="py-2 px-3 font-mono text-slate-600">{m.rack_name ? `${m.rack_name} ${m.pack_number}` : m.batch_number || '—'}</td>
                             <td
                               className={`py-2 px-3 text-right font-mono font-semibold ${
                                 m.quantity_change >= 0 ? 'text-emerald-700' : 'text-red-700'
@@ -1028,35 +1050,35 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify }) => {
         description="Upload the master product workbook."
         columns={PRODUCT_IMPORT_COLUMNS}
         existingKeys={existingMasterCodes}
-        uniqueFieldKey="master_code"
+        uniqueFieldKey="name"
         templateFilename="Solanki_Master_Product_Template.xlsx"
-        headerRow={1}
+        readRows={parseStockWorkbook}
         previewLimit={30}
-        validateRow={(row, existing, seen) => {
+        summarize={rows => {
+          const active=rows.filter(r=>String(r.status).toUpperCase()==='ACTIVE');
+          return `${active.length} active rows · ${active.reduce((n,r)=>n+(Number(r.quantity)||0),0)} packs · ${rows.length-active.length} historical rows. Repeat uploads update reference prices only.`;
+        }}
+        validateRow={(row) => {
           const errs: string[] = [];
-          const name = String(row.name || '').trim();
-          const code = String(row.master_code || '').trim();
-          const gst = Number(row.gst_rate);
-          const priceText = String(row.reference_price ?? '').trim();
-          const isPor = priceText.toUpperCase() === 'POR' || priceText === '';
-          const price = Number(priceText.replace(/,/g, ''));
-          if (!name) errs.push('Product name required.');
-          if (!code) errs.push('10 Digit Code required.');
-          else if (existing.has(code)) errs.push('This master code is already imported.');
-          else if (seen.has(code)) errs.push('Duplicate 10 Digit Code in file.');
-          if (!String(row.packing || '').trim()) errs.push('Packing is required.');
-          if (!Number.isFinite(gst) || gst < 0 || gst > 28) errs.push('Invalid GST %.');
-          if (!isPor && (!Number.isFinite(price) || price < 0)) errs.push('Invalid reference price or POR.');
+          const status=String(row.status).trim().toUpperCase();
+          if(status==='CROSSED OUT') return errs;
+          if(status!=='ACTIVE') errs.push('Status must be Active or Crossed Out.');
+          if(!String(row.name || '').trim()) errs.push('Product name required.');
+          if(!String(row.packing || '').trim()) errs.push('Packing required.');
+          if(!/^\d{4,8}$/.test(String(row.hsn_code??'').trim())) errs.push('Valid HSN required.');
+          const gst=Number(row.gst_rate);
+          if(String(row.gst_rate??'').trim()===''||!Number.isFinite(gst)||gst<0||gst>28) errs.push('Invalid GST %.');
+          try { parseRackPositions(row.rack_positions, Number(row.quantity)); } catch(e:any){errs.push(e.message);}
+          try { parseReferencePrice(row.reference_price); } catch(e:any){errs.push(e.message);}
           return errs;
         }}
         onCommit={async (rows) => {
-          const res = await apiRequest<{ imported: number; skipped: number }>('/products/import-master', {
-            method: 'POST',
-            body: { rows },
+          if (!window.confirm('Import the physical stock register? On the first import, the old 500-pack provisional catalogue will be archived, not deleted. Repeat imports update reference prices only; they do not reset stock. Verify all rack labels before continuing.')) throw new Error('Import cancelled. No changes made.');
+          const res = await apiRequest<{ imported:number; updated:number; packs:number; archived:number; historical:number;priceOnly:boolean }>('/products/import-master', {
+            method: 'POST', body: { rows, archiveProvisional:true },
           });
-          notify('success', `Imported ${res.imported.toLocaleString()} variants; ${res.skipped.toLocaleString()} existing master codes left unchanged.`);
-          loadMeta();
-          loadProducts();
+          notify('success', res.priceOnly ? `Updated ${res.updated} reference prices. Live stock unchanged.` : `Imported ${res.imported} variants / ${res.packs} packs; archived ${res.archived} provisional variants and retained ${res.historical} historical rows.`);
+          loadMeta(); loadProducts();
         }}
         onClose={() => setImportOpen(false)}
       />

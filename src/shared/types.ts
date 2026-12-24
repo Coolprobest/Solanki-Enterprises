@@ -82,6 +82,8 @@ export interface ProductBatch {
   supplier_ref: string;
   purchase_id: number | null;
   status: 'ACTIVE' | 'EXHAUSTED' | 'EXPIRED';
+  rack_name?: string | null;
+  pack_number?: number | null;
   is_expired?: boolean;
   days_to_expiry?: number | null;
 }
@@ -118,6 +120,10 @@ export interface Product {
   reference_price?: number | null;
   reference_price_is_por?: number;
   stock_provisional?: number;
+  manufacturer?: string | null;
+  rack_positions?: string;
+  rack_tracked?: number;
+  pickable_positions?: Array<{rack:string;number:number}>;
 }
 
 export type DiscountType = 'PERCENT' | 'FIXED';
@@ -191,12 +197,16 @@ export interface InvoiceRecord {
   created_at: string;
   updated_at: string;
   items: CalculatedInvoiceItem[];
+  rack_allocations?: Array<{invoice_item_id:number; quantity_allocated:number; reversed:number; rack_name:string; pack_number:number}>;
   has_pdf?: boolean;
 }
 
 export interface PurchaseItemInput {
   product_id: number;
   product_name?: string;
+  rack_positions?: string;
+  rack_name?: string;
+  rack_start?: string;
   hsn_code: string;
   quantity: number;
   purchase_rate: number;
@@ -229,6 +239,7 @@ export interface PurchaseRecord {
     gst_amount: number;
     total_amount: number;
     batch_number: string;
+    rack_positions?: string | null;
     mfg_date: string | null;
     expiry_date: string | null;
   }>;

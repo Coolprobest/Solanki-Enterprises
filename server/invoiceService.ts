@@ -44,6 +44,11 @@ export function hydrateInvoice(invoiceId: number): InvoiceRecord | null {
     .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY serial_no ASC, id ASC')
     .all(invoiceId) as any[];
 
+  const allocations = db.prepare(`
+    SELECT a.invoice_item_id, a.quantity_allocated, a.reversed, b.rack_name, b.pack_number
+    FROM invoice_batch_allocations a JOIN inventory_batches b ON b.id = a.batch_id
+    WHERE a.invoice_id = ? AND b.rack_name IS NOT NULL ORDER BY a.id
+  `).all(invoiceId);
   let supplierSnapshot: BusinessSettings;
   try {
     supplierSnapshot = JSON.parse(row.supplier_snapshot_json);
@@ -92,6 +97,7 @@ export function hydrateInvoice(invoiceId: number): InvoiceRecord | null {
     created_at: row.created_at,
     updated_at: row.updated_at,
     items,
+    rack_allocations: allocations as InvoiceRecord['rack_allocations'],
     has_pdf: Boolean(row.has_pdf),
   };
 }
@@ -195,7 +201,7 @@ function enforceProductCatalogFields(items: InvoiceItemInput[]): InvoiceItemInpu
       ...item,
       hsn_code: prod.hsn_code || '',
       gst_rate: Number(prod.gst_rate) || 0,
-      rate: Number(prod.selling_price) || 0,
+      rate: Number(item.rate),
     };
   });
 }

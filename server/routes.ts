@@ -1,3 +1,5 @@
+import { importStockRegister } from './stockRegisterImport.ts';
+import { parseReferencePrice, parseRackPositions } from '../src/shared/stockRegister.ts';
 import crypto from 'crypto';
 import { Router, type Response } from 'express';
 import { db, writeAuditLog } from './db.ts';
@@ -18,6 +20,9 @@ import {
 import {
   adjustProductStock,
   createBatchFromPurchase,
+  createNumberedStock,
+  getRackPositions,
+  getPickableRackPositions,
   getProductBatches,
   getProductStockSummary,
 } from './inventory.ts';
@@ -368,7 +373,7 @@ apiRouter.get('/dashboard', requireAuth, (req: AuthRequest, res) => {
              b.batch_number, b.expiry_date, b.qty_remaining
       FROM inventory_batches b
       JOIN products p ON p.id = b.product_id
-      WHERE b.qty_remaining > 0
+      WHERE p.is_active = 1 AND b.qty_remaining > 0
         AND b.expiry_date IS NOT NULL
         AND b.expiry_date != ''
         AND b.expiry_date <= ?
@@ -799,8 +804,8 @@ apiRouter.get('/products', requireAuth, (req, res) => {
     if (!includeInactive) sql += ' AND p.is_active = 1';
     if (search) {
       const like = `%${search}%`;
-      sql += ' AND (p.name LIKE ? OR p.hsn_code LIKE ? OR p.description LIKE ? OR p.master_code LIKE ? OR p.supplier_code LIKE ? OR p.packing_code LIKE ? OR p.cas_number LIKE ? OR p.purity LIKE ? OR p.grade LIKE ? OR p.packing LIKE ?)';
-      params.push(like, like, like, like, like, like, like, like, like, like);
+      sql += ' AND (p.name LIKE ? OR p.hsn_code LIKE ? OR p.description LIKE ? OR p.master_code LIKE ? OR p.supplier_code LIKE ? OR p.packing_code LIKE ? OR p.cas_number LIKE ? OR p.purity LIKE ? OR p.grade LIKE ? OR p.packing LIKE ? OR p.manufacturer LIKE ? OR EXISTS (SELECT 1 FROM inventory_batches rb WHERE rb.product_id = p.id AND rb.qty_remaining > 0 AND rb.rack_name LIKE ?))';
+      params.push(like, like, like, like, like, like, like, like, like, like, like, like);
     }
     if (category && category !== 'ALL') {
       sql += ' AND p.category = ?';
@@ -809,7 +814,7 @@ apiRouter.get('/products', requireAuth, (req, res) => {
     sql += ' ORDER BY p.name COLLATE NOCASE ASC, p.packing COLLATE NOCASE ASC';
 
     const products = db.prepare(sql).all(...params) as any[];
-    res.json({ products });
+    res.json({ products: products.map(p => ({...p, rack_positions: getRackPositions(p.id), pickable_positions: p.rack_tracked ? getPickableRackPositions(p.id) : undefined})) });
   } catch (err) {
     handleError(res, err, 'Failed to fetch products.');
   }
@@ -847,7 +852,7 @@ apiRouter.get('/products/:id', requireAuth, (req, res) => {
     `).all(id);
 
     const movements = db.prepare(`
-      SELECT m.*, b.batch_number
+      SELECT m.*, b.batch_number, b.rack_name, b.pack_number
       FROM stock_movements m      LEFT JOIN inventory_batches b ON b.id = m.batch_id
       WHERE m.product_id = ?
       ORDER BY m.id DESC
@@ -855,7 +860,7 @@ apiRouter.get('/products/:id', requireAuth, (req, res) => {
     `).all(id);
 
     res.json({
-      product: { ...product, ...stockSummary },
+      product: { ...product, ...stockSummary, rack_positions: getRackPositions(id) },
       batches,
       purchaseHistory,
       salesHistory,
@@ -904,6 +909,8 @@ apiRouter.post('/products', requireAuth, requirePermission('canManageProducts'),
       return;
     }
 
+    let reference;
+    try { reference = parseReferencePrice(b.reference_price); } catch (e: any) { res.status(400).json({error:e.message}); return; }
     const sellingPrice = round2(rawSellingPrice);
     const purchasePrice = round2(rawPurchasePrice);
     const minThreshold = round2(rawMinThreshold);
@@ -934,21 +941,22 @@ apiRouter.post('/products', requireAuth, requirePermission('canManageProducts'),
       );
 
       const productId = Number(info.lastInsertRowid);
-
+      db.prepare('UPDATE products SET manufacturer=?, grade=?, packing=?, reference_price=?, reference_price_is_por=?, rack_tracked=1 WHERE id=?').run(
+        String(b.manufacturer ?? '').trim(),String(b.grade ?? '').trim(),String(b.packing ?? '').trim(),reference.price,reference.por,productId);
       if (openingStock > 0) {
-        createBatchFromPurchase({
+        createNumberedStock({
           productId,
           batchNumber: String(b.opening_batch_number || 'OPENING').trim(),
           expiryDate: b.opening_expiry_date || null,
           purchaseDate: getTodayIST(),
-          quantity: openingStock,
+          quantity: rawOpeningStock,
           purchasePrice,
           supplierRef: 'Opening Stock',
           movementType: 'OPENING_STOCK',
           userId: req.user!.id,
           userName: req.user!.name,
           reason: 'Initial opening stock recorded on product creation',
-        });
+        }, b.opening_rack_positions);
       }
 
       writeAuditLog(req.user!.id, req.user!.name, 'PRODUCT_CREATED', 'product', productId, { name });
@@ -966,7 +974,7 @@ apiRouter.post('/products', requireAuth, requirePermission('canManageProducts'),
 apiRouter.put('/products/:id', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
-    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id) as any;
     if (!existing) {
       res.status(404).json({ error: 'Product not found.' });
       return;
@@ -1003,6 +1011,9 @@ apiRouter.put('/products/:id', requireAuth, requirePermission('canManageProducts
       return;
     }
 
+    let ref;
+    try { ref = b.reference_price === undefined ? {price:existing.reference_price,por:existing.reference_price_is_por} : parseReferencePrice(b.reference_price); }
+    catch (e:any) { res.status(400).json({error:e.message}); return; }
     db.prepare('INSERT OR IGNORE INTO product_categories (name) VALUES (?)').run(category);
     db.prepare('INSERT OR IGNORE INTO product_units (name) VALUES (?)').run(unit);
 
@@ -1010,7 +1021,7 @@ apiRouter.put('/products/:id', requireAuth, requirePermission('canManageProducts
       UPDATE products SET
         name = ?, description = ?, category = ?, hsn_code = ?, gst_rate = ?,
         unit = ?, selling_price = ?, purchase_price = ?, min_stock_threshold = ?,
-        batch_tracking = ?, expiry_tracking = ?, is_active = ?, updated_at = datetime('now')
+        batch_tracking = ?, expiry_tracking = ?, is_active = ?, manufacturer=?, grade=?, packing=?, reference_price=?, reference_price_is_por=?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       name,
@@ -1024,7 +1035,8 @@ apiRouter.put('/products/:id', requireAuth, requirePermission('canManageProducts
       round2(Number(b.min_stock_threshold ?? 5)),
       b.batch_tracking === false || b.batch_tracking === 0 ? 0 : 1,
       b.expiry_tracking === false || b.expiry_tracking === 0 ? 0 : 1,
-      b.is_active === false || b.is_active === 0 ? 0 : 1,
+      b.is_active === undefined ? existing.is_active : b.is_active === false || b.is_active === 0 ? 0 : 1,
+      String(b.manufacturer ?? existing.manufacturer ?? '').trim(),String(b.grade ?? existing.grade ?? '').trim(),String(b.packing ?? existing.packing ?? '').trim(),ref.price,ref.por,
       id
     );
 
@@ -1049,6 +1061,7 @@ apiRouter.post(
         batchId: b.batch_id ? Number(b.batch_id) : null,
         quantityChange: Number(b.quantity_change),
         batchNumber: b.batch_number,
+        rackPositions: b.rack_positions,
         expiryDate: b.expiry_date || null,
         purchasePrice: b.purchase_price !== undefined ? Number(b.purchase_price) : undefined,
         reason: String(b.reason || ''),
@@ -1069,93 +1082,8 @@ apiRouter.post(
 
 apiRouter.post('/products/import-master', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
   try {
-    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-    if (rows.length !== 8562) {
-      res.status(400).json({ error: `Expected 8,562 master-list entries; received ${rows.length}.` });
-      return;
-    }
-
-    const seen = new Set<string>();
-    const valid: any[] = [];
-    const errors: string[] = [];
-    rows.forEach((r: any, index: number) => {
-      const masterCode = String(r.master_code || '').trim();
-      const name = String(r.name || '').trim();
-      const gst = Number(r.gst_rate);
-      const rawPrice = String(r.reference_price ?? '').trim();
-      const isPor = rawPrice.toUpperCase() === 'POR' || rawPrice === '';
-      const price = isPor ? null : Number(rawPrice.replace(/,/g, ''));
-      if (!masterCode || !name) errors.push(`Row ${index + 1}: missing 10 Digit Code or product name.`);
-      else if (seen.has(masterCode)) errors.push(`Row ${index + 1}: duplicate 10 Digit Code ${masterCode}.`);
-      else if (!Number.isFinite(gst) || gst < 0 || gst > 28) errors.push(`Row ${index + 1}: invalid GST percentage.`);
-      else if (!isPor && (!Number.isFinite(price) || price! < 0)) errors.push(`Row ${index + 1}: invalid reference price.`);
-      else {
-        seen.add(masterCode);
-        valid.push({
-          masterCode, name,
-          purity: String(r.purity || '').trim(),
-          grade: String(r.grade || '').trim(),
-          cas: String(r.cas_number || '').trim(),
-          supplierCode: String(r.supplier_code || '').trim(),
-          packingCode: String(r.packing_code || '').trim(),
-          packing: String(r.packing || '').trim(),
-          hsn: String(r.hsn_code || '').trim(),
-          gst, price, isPor,
-        });
-      }
-    });
-    if (errors.length) {
-      res.status(400).json({ error: `Import aborted: ${errors.length} invalid row(s). ${errors.slice(0, 8).join(' ')}` });
-      return;
-    }
-
-    const todayIST = getTodayIST();
-    const existingCodes = new Set(
-      (db.prepare("SELECT master_code FROM products WHERE master_code IS NOT NULL AND master_code != ''").all() as Array<{ master_code: string }>).map((r) => r.master_code)
-    );
-    const insertProduct = db.prepare(`
-      INSERT INTO products (
-        name, description, category, hsn_code, gst_rate, unit, selling_price, purchase_price,
-        min_stock_threshold, batch_tracking, expiry_tracking, is_active,
-        master_code, supplier_code, packing_code, cas_number, purity, grade, packing,
-        reference_price, reference_price_is_por, stock_provisional
-      ) VALUES (?, ?, 'Laboratory Chemicals', ?, ?, 'Pack', ?, 0, 5, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-    `);
-    const insertedIds: number[] = [];
-    let skipped = 0;
-    const tx = db.transaction(() => {
-      for (const r of valid) {
-        if (existingCodes.has(r.masterCode)) { skipped++; continue; }
-        const description = [
-          r.purity ? `Purity: ${r.purity}` : '',
-          r.grade ? `Grade: ${r.grade}` : '',
-          r.cas ? `CAS: ${r.cas}` : '',
-          r.packing ? `Packing: ${r.packing}` : '',
-        ].filter(Boolean).join(' | ');
-        const info = insertProduct.run(
-          r.name, description, r.hsn, r.gst, r.price ?? 0,
-          r.masterCode, r.supplierCode, r.packingCode, r.cas, r.purity, r.grade, r.packing,
-          r.price, r.isPor ? 1 : 0
-        );
-        const productId = Number(info.lastInsertRowid);
-        createBatchFromPurchase({
-          productId, batchNumber: 'PROVISIONAL-APRIL-INVENTORY', purchaseDate: todayIST,
-          quantity: 500, purchasePrice: 0, supplierRef: 'Provisional master-list opening balance',
-          movementType: 'OPENING_STOCK', userId: req.user!.id, userName: req.user!.name,
-          reason: 'Temporary 500-pack opening balance pending April physical inventory',
-        });
-        insertedIds.push(productId);
-      }
-      writeAuditLog(req.user!.id, req.user!.name, 'PRODUCT_MASTER_IMPORTED', 'product', 'LOBA-2026-2027', {
-        received: rows.length, inserted: insertedIds.length, skippedExistingMasterCodes: skipped,
-        openingStockPerNewVariant: 500, stockStatus: 'PROVISIONAL_APRIL_INVENTORY',
-      });
-    });
-    tx();
-    res.status(201).json({ received: rows.length, imported: insertedIds.length, skipped });
-  } catch (err) {
-    handleError(res, err, 'Failed to import product master list.');
-  }
+    res.status(201).json(importStockRegister(req.body?.rows, req.user!, req.body?.archiveProvisional === true));
+  } catch (err) { handleError(res, err, 'Failed to import physical stock register.'); }
 });
 
 apiRouter.post('/products/import', requireAuth, requirePermission('canManageProducts'), (req: AuthRequest, res) => {
@@ -1371,7 +1299,7 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
         const it = items[i];
         const productId = Number(it.product_id);
         const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(productId) as any;
-        if (!prod) {
+        if (!prod || !prod.is_active) {
           const e: any = new Error(`Line #${i + 1}: Selected product not found.`);
           e.statusCode = 400;
           throw e;
@@ -1394,6 +1322,7 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           e.statusCode = 400;
           throw e;
         }
+        try { parseRackPositions(it.rack_positions, rawQty); } catch(e:any) { throw Object.assign(new Error(`Line #${i+1}: ${e.message}`), {statusCode:400}); }
         const qty = roundQuantity(rawQty);
         const rate = round2(rawRate);
 
@@ -1407,7 +1336,8 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
 
         preparedItems.push({
           product_id: productId,
-          product_name: prod.name,
+          product_name: [prod.name,prod.packing,prod.grade,prod.manufacturer].filter(Boolean).join(' · '),
+          rack_positions: String(it.rack_positions),
           hsn_code: String(it.hsn_code || prod.hsn_code || '').trim(),
           quantity: qty,
           purchase_rate: rate,
@@ -1442,8 +1372,8 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
       const insertItem = db.prepare(`
         INSERT INTO purchase_items (
           purchase_id, product_id, product_name, hsn_code, quantity,
-          purchase_rate, gst_rate, gst_amount, total_amount, batch_number, mfg_date, expiry_date
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          purchase_rate, gst_rate, gst_amount, total_amount, batch_number, mfg_date, expiry_date, rack_positions
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const item of preparedItems) {
@@ -1459,10 +1389,10 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           item.total_amount,
           item.batch_number,
           item.mfg_date,
-          item.expiry_date
+          item.expiry_date, item.rack_positions
         );
 
-        createBatchFromPurchase({
+        createNumberedStock({
           productId: item.product_id,
           batchNumber: item.batch_number,
           mfgDate: item.mfg_date,
@@ -1476,7 +1406,7 @@ apiRouter.post('/purchases', requireAuth, requirePermission('canRecordPurchases'
           userId: req.user!.id,
           userName: req.user!.name,
           reason: `Purchase stock-in from ${supplierName} Inv #${supplierInvoiceNumber}`,
-        });
+        }, item.rack_positions);
 
         // Update product's latest purchase price
         db.prepare("UPDATE products SET purchase_price = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -1942,7 +1872,7 @@ apiRouter.get('/reports', requireAuth, requirePermission('canViewReports'), (req
              b.batch_number, b.expiry_date, b.qty_remaining, b.purchase_price
       FROM inventory_batches b
       JOIN products p ON p.id = b.product_id
-      WHERE b.qty_remaining > 0 AND b.expiry_date IS NOT NULL AND b.expiry_date != ''
+      WHERE p.is_active = 1 AND b.qty_remaining > 0 AND b.expiry_date IS NOT NULL AND b.expiry_date != ''
         AND b.expiry_date <= ?
       ORDER BY b.expiry_date ASC
     `).all(expiryLimit.toISOString().slice(0, 10));

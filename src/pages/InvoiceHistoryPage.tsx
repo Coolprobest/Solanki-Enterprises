@@ -1,3 +1,4 @@
+import { InvoiceRackAllocations } from '../components/InvoiceRackAllocations.tsx';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Search,
@@ -593,6 +594,7 @@ export const InvoiceHistoryPage: React.FC<InvoiceHistoryPageProps> = ({
               </button>
             </div>
           </div>
+          <InvoiceRackAllocations invoice={viewingInvoice}/>
           <InvoicePrintView invoice={viewingInvoice} />
         </div>
       )}

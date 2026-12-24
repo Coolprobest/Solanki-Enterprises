@@ -22,6 +22,8 @@ interface ImportModalProps {
   onClose: () => void;
   headerRow?: number;
   previewLimit?: number;
+  readRows?: (file:File) => Promise<Record<string, any>[]>;
+  summarize?: (rows:Record<string, any>[]) => string;
 }
 
 export const ImportModal: React.FC<ImportModalProps> = ({
@@ -37,6 +39,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   onClose,
   headerRow = 0,
   previewLimit = 30,
+  readRows, summarize,
 }) => {
   const [rows, setRows] = useState<Record<string, any>[]>([]);
   const [fileName, setFileName] = useState<string>('');
@@ -62,7 +65,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = await parseSpreadsheetFile(file, headerRow);
+      setRows([]); setFileName('');
+      const parsed = await (readRows ? readRows(file) : parseSpreadsheetFile(file, headerRow));
       // Map headers flexibly by column label or key
       const normalized = parsed.map((raw) => {
         const obj: Record<string, any> = {};
@@ -74,8 +78,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       });
       setRows(normalized);
       setFileName(file.name);
-    } catch {
-      setServerError('Could not read file. Upload a valid .xlsx or .csv spreadsheet.');
+    } catch (err: any) {
+      setServerError(readRows ? err?.message || 'Could not read stock workbook.' : 'Could not read file. Upload a valid .xlsx or .csv spreadsheet.');
     }
     e.target.value = '';
   };
@@ -184,6 +188,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                 )}
               </div>
 
+              {summarize && <p className="font-medium text-xs">{summarize(rows)}</p>}
               {rows.length > previewLimit && <p className="text-xs text-slate-500">Showing first {previewLimit} rows for preview. Validation covers all {rows.length} rows.</p>}
               <div className="border border-slate-200 rounded-md overflow-x-auto">
                 <table className="w-full text-xs border-collapse">

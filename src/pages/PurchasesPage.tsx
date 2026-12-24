@@ -1,3 +1,4 @@
+import { rackRange } from '../shared/stockRegister.ts';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, Search, PackagePlus } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -14,6 +15,7 @@ const emptyItem = (): PurchaseItemInput => ({
   product_name: '',
   hsn_code: '',
   quantity: 1,
+  rack_positions: '', rack_name: '', rack_start: '',
   purchase_rate: 0,
   gst_rate: 18,
   batch_number: '',
@@ -220,6 +222,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({ user, notify }) =>
                   <th className="py-2 px-2 text-right w-20">Qty *</th>
                   <th className="py-2 px-2 text-right w-24">Rate (₹) *</th>
                   <th className="py-2 px-2 text-right w-18">GST %</th>
+                  <th className="py-2 px-2 text-left min-w-[180px]">Rack / Pack Numbers *</th>
                   <th className="py-2 px-2 text-left w-28">Batch No.</th>
                   <th className="py-2 px-2 text-left w-32">Expiry Date</th>
                   <th className="py-2 px-2 text-right w-26">Line Total</th>
@@ -241,7 +244,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({ user, notify }) =>
                           <option value={0}>Select product...</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.unit})
+                              {[p.name,p.packing,p.grade,p.manufacturer].filter(Boolean).join(' · ')}
                             </option>
                           ))}
                         </select>
@@ -257,10 +260,10 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({ user, notify }) =>
                       <td className="py-1.5 px-1.5">
                         <input
                           type="number"
-                          min={0.01}
-                          step="any"
+                          min={1}
+                          step={1}
                           value={it.quantity}
-                          onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })}
+                          onChange={(e) => {const quantity=Number(e.target.value);updateItem(idx,{quantity,...(it.rack_name && it.rack_start ? {rack_positions:rackRange(it.rack_name,Number(it.rack_start),quantity)} : {})});}}
                           className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono text-right text-xs"
                         />
                       </td>
@@ -283,6 +286,14 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({ user, notify }) =>
                           onChange={(e) => updateItem(idx, { gst_rate: Number(e.target.value) })}
                           className="w-full px-2 py-1.5 border border-slate-300 rounded font-mono text-right text-xs"
                         />
+                      </td>
+                      <td className="py-1.5 px-1.5">
+                        <div className="flex gap-1 mb-1">
+                          <input aria-label="Rack" placeholder="Rack (C-1)" value={it.rack_name||''} onChange={e=>updateItem(idx,{rack_name:e.target.value,rack_positions:rackRange(e.target.value,Number(it.rack_start),it.quantity)})} className="w-1/2 border rounded px-1 py-1 text-xs"/>
+                          <input aria-label="Starting pack number" type="number" min={1} step={1} placeholder="Start no." value={it.rack_start||''} onChange={e=>updateItem(idx,{rack_start:e.target.value,rack_positions:rackRange(it.rack_name||'',Number(e.target.value),it.quantity)})} className="w-1/2 border rounded px-1 py-1 text-xs"/>
+                        </div>
+                        <input type="text" required={it.product_id>0} value={it.rack_positions || ''} onChange={e=>updateItem(idx,{rack_positions:e.target.value,rack_name:'',rack_start:''})} placeholder="C-1 10 to 14" className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs"/>
+                        <div className="mt-1 text-[11px]">Automatic range, or type multiple racks separated by ;</div>
                       </td>
                       <td className="py-1.5 px-1.5">
                         <input
@@ -411,7 +422,7 @@ export const PurchasesPage: React.FC<PurchasesPageProps> = ({ user, notify }) =>
                               × {formatCompactNumber(it.quantity)} @ {formatINR(it.purchase_rate)}
                             </span>{' '}
                             <span className="text-slate-500 font-mono">
-                              (Batch: {it.batch_number}
+                              (Rack: {it.rack_positions || '—'} · Batch: {it.batch_number}
                               {it.expiry_date ? `, Exp: ${formatDateIN(it.expiry_date)}` : ''})
                             </span>
                           </div>
