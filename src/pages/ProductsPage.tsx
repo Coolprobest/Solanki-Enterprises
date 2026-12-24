@@ -1147,7 +1147,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
         previewLimit={30}
         controls={<div className="border border-slate-300 rounded-md p-4 space-y-3 text-sm text-black">
           <div className="font-semibold">Import mode</div>
-          <label className="flex items-start gap-2"><input type="radio" checked={importMode==='replace'} onChange={()=>{setImportMode('replace');setConfirmReplacement(false);}}/> <span><strong>Replace existing stock master</strong><br/>Archive all {importInfo.activeProducts.toLocaleString()} current product variants and load the workbook as the new opening stock. Invoice history is kept.</span></label>
+          <p className="text-sm">The main stock worksheet is used as-is. Crossed-out products are excluded. Reference Price is optional and can be added later.</p>
+          <label className="flex items-start gap-2"><input type="radio" checked={importMode==='replace'} onChange={()=>{setImportMode('replace');setConfirmReplacement(false);}}/> <span><strong>Replace existing stock master</strong><br/>Remove all {importInfo.activeProducts.toLocaleString()} existing product variants from active inventory and use this workbook as the new stock master.</span></label>
           <label className="flex items-start gap-2"><input type="radio" disabled={!importInfo.initialized} checked={importMode==='prices'} onChange={()=>{setImportMode('prices');setConfirmReplacement(false);}}/> <span><strong>Update reference prices only</strong><br/>Keep all existing inventory quantities and rack numbers.</span></label>
           {importMode==='replace' && <label className="flex items-start gap-2 font-medium"><input type="checkbox" checked={confirmReplacement} onChange={e=>setConfirmReplacement(e.target.checked)}/> I confirm that the existing stock master will be replaced with this workbook. A local backup will be created.</label>}
         </div>}

@@ -1,4 +1,5 @@
-import readXlsxFile from 'read-excel-file/node';
+import { readSheet } from 'read-excel-file/node';
+import { stockWorkbookLayout } from './stockWorkbookLayout.ts';
 import { stockRowsFromSheets } from '../src/shared/stockWorkbookRows.ts';
 import { db, writeAuditLog } from './db.ts';
 import { createNumberedStock } from './inventory.ts';
@@ -8,17 +9,16 @@ import type { UserProfile } from '../src/shared/types.ts';
 
 const fail = (message: string): never => { throw Object.assign(new Error(message), { statusCode: 400 }); };
 
-export async function previewStockRegister(encoded: unknown) {
+export async function previewStockRegister(encoded: unknown): Promise<Record<string, any>[]> {
   if (typeof encoded !== 'string' || encoded.length === 0 || encoded.length > 8 * 1024 * 1024) fail('Select an Excel workbook up to 6 MB.');
   try {
     const workbook = Buffer.from(encoded as string, 'base64');
-    const sheets = await readXlsxFile(workbook);
-    const main = sheets.find(s => s.sheet === 'Complete Stock Register') || sheets[0];
-    if (!main) fail('No worksheets found in the workbook.');
-    const verification = sheets.find(s => s.sheet === 'HSN & GST Verification');
-    return stockRowsFromSheets(main.data, verification?.data ?? []);
+    const layout = stockWorkbookLayout(workbook);
+    const main = await readSheet(workbook, layout.sheetName);
+    const nameColumn=(main[0]??[]).findIndex(v=>String(v??'').trim().toLowerCase()==='chemical name (as written)')+1;
+    return stockRowsFromSheets(main, layout.crossedRowsForColumn(nameColumn));
   } catch (err:any) {
-    fail(err?.message || 'Unable to read this Excel workbook.');
+    return fail(err?.message || 'Unable to read this Excel workbook.');
   }
 }
 

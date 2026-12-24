@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readSheet } from 'read-excel-file/node';
+import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
+import { stockWorkbookLayout } from '../server/stockWorkbookLayout.ts';
 import { stockRowsFromSheets } from '../src/lib/stockWorkbook.ts';
 import { parseRackPositions, formatRackPositions } from '../src/shared/stockRegister.ts';
 import type { UserProfile } from '../src/shared/types.ts';
@@ -31,9 +33,36 @@ try {
     ['Calcium Nitrate','C-1 1 to 49; C-62 1 to 37',86,'500gm','28342990',18,'L.R','Cosmochem',250,'Active'],
     ['Historical','C-1 1',1,'500gm','28342990',18,'L.R','Other','','Crossed Out']
   ];
-  const verification = fixture ? await readSheet(fixture,'HSN & GST Verification') : [];
-  const rows = fixture ? await previewStockRegister(readFileSync(fixture).toString('base64')) : stockRowsFromSheets(main,verification);
-  assert.deepEqual(rows,stockRowsFromSheets(main,verification));
+  const crossed = fixture ? stockWorkbookLayout(readFileSync(fixture)).crossedRowsForColumn(2) : new Set<number>();
+  const rows = fixture ? await previewStockRegister(readFileSync(fixture).toString('base64')) : stockRowsFromSheets(main,crossed);
+  assert.deepEqual(rows,stockRowsFromSheets(main,crossed));
+  let replacementRows=rows;
+  if(fixture) {
+    // Emulate the reported edit: change the rack in the main sheet only.
+    // Keep the verification sheet intact (and therefore deliberately stale).
+    const zipped=unzipSync(readFileSync(fixture));
+    const xml=strFromU8(zipped['xl/worksheets/sheet1.xml']);
+    const changedRack='C-60 UPDATED 1 to 100; C-60 (second heading, unclear) 1 to 139';
+    const updatedXml=xml.replace(/<c r="C1343"[^>]*>[\s\S]*?<\/c>/,
+      `<c r="C1343" s="36" t="inlineStr"><is><t>${changedRack}</t></is></c>`);
+    assert.notEqual(updatedXml,xml);
+    zipped['xl/worksheets/sheet1.xml']=strToU8(updatedXml);
+    replacementRows=await previewStockRegister(Buffer.from(zipSync(zipped)).toString('base64'));
+    assert.equal(replacementRows.length,rows.length);
+    assert.equal(replacementRows[1341].rack_positions,changedRack);
+    assert.equal(replacementRows[1341].status,'Active');
+    assert.equal(replacementRows.filter(r=>r.status==='Crossed Out').length,154);
+    assert.equal(replacementRows.filter(r=>r.status==='Active').reduce((n,r)=>n+Number(r.quantity),0),7047);
+    console.log('Changed rack at Excel row 1343 imports despite the stale verification sheet');
+  }
+  const withoutVerification=stockRowsFromSheets([
+    ['Chemical Name (As Written)','Rack Position','Stock Quantity','Packing / Weight','HSN Code','GST %','Reference Price'],
+    ['New product','TEST 1',1,'500gm','28342990',18,125],
+    ['Old crossed out','TEST 2',1,'500gm','28342990',18,''],
+  ],new Set([3]));
+  assert.equal(withoutVerification[0].status,'Active');
+  assert.equal(withoutVerification[0].reference_price,125);
+  assert.equal(withoutVerification[1].status,'Crossed Out');
   assert.throws(()=>importStockRegister(rows,user,'replace',false),/Confirm archiving/);
   assert.equal((db.prepare('SELECT COUNT(*) n FROM inventory_batches').get() as any).n,2);
   const imported=importStockRegister(rows,user,'replace',true);
@@ -109,7 +138,7 @@ try {
   assert.throws(()=>importStockRegister(badRows,user,'replace',true));
   assert.equal(stockRegisterStatus().activeProducts, imported.imported);
   const oldInvoiceCount=(db.prepare('SELECT COUNT(*) AS n FROM invoices').get() as any).n;
-  const replacement=await route('post','/products/import-master',{rows,mode:'replace',confirmReplacement:true});
+  const replacement=await route('post','/products/import-master',{rows:replacementRows,mode:'replace',confirmReplacement:true});
   assert.equal(replacement.status,201,JSON.stringify(replacement.result));
   assert.equal(replacement.result.packs,imported.packs);
   assert.equal(stockRegisterStatus().activeProducts,imported.imported);
