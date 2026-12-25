@@ -39,7 +39,7 @@ function normalizeHsn(value:unknown) {
 }
 
 /** Additive only: never archive, replace, reset or delete stock. */
-export function importStockRegister(rows: any[], user: UserProfile) {
+export function importStockRegister(rows: any[], user: Pick<UserProfile,'name'> & {id:number|null}) {
   if (!Array.isArray(rows)||!rows.length||rows.length>20000) fail('Select a valid stock workbook (maximum 20,000 rows).');
   const occupied=new Set<string>();
   const group=new Map<string,ImportVariant>();
