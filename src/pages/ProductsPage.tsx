@@ -1,13 +1,14 @@
 import { parseStockWorkbook } from '../lib/stockWorkbook.ts';
 import { parseRackPositions, parseReferencePrice, compareProductsByRack } from '../shared/stockRegister.ts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart, PackagePlus, PackageMinus } from 'lucide-react';
+import { Search, Plus, Edit2, Eye, Upload, Download, SlidersHorizontal, X, ShoppingCart, PackagePlus, PackageMinus, Trash2 } from 'lucide-react';
 import { apiRequest, exportRowsToExcel } from '../lib/api.ts';
 import { formatCompactNumber, formatDateIN, formatINR } from '../shared/gst.ts';
 import type { InvoiceItemInput, Product, ProductBatch, UserProfile } from '../shared/types.ts';
 import { addProductToCart, cartInvoiceItems, nextCartQuantity, refreshCart, type CartLine } from '../shared/productCart.ts';
 import { StockMovementModal } from '../components/StockMovementModal.tsx';
 import { ProductCart } from '../components/ProductCart.tsx';
+import { DeleteAllStockDialog } from '../components/DeleteAllStockDialog.tsx';
 import { ImportModal, type ImportColumnDef } from '../components/ImportModal.tsx';
 
 interface ProductsPageProps {
@@ -86,6 +87,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
   const [adjusting, setAdjusting] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
+  const [testResetEnabled, setTestResetEnabled] = useState(false);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const openImport = () => setImportOpen(true);
   const [cartOpen, setCartOpen] = useState(false);
   const [movement,setMovement] = useState<{mode:'in'|'out';product?:Product}|null>(null);
@@ -122,9 +125,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
       const res = await apiRequest<{
         categories: Array<{ id: number; name: string }>;
         units: Array<{ id: number; name: string }>;
+        testStockResetEnabled?: boolean;
       }>('/products/meta');
       setCategories(res.categories);
       setUnits(res.units);
+      setTestResetEnabled(res.testStockResetEnabled===true);
     } catch {
       // ignore
     }
@@ -157,6 +162,23 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  const handleAllStockDeleted = () => {
+    // Invalidate any in-flight filtered catalogue request and clear the cart.
+    productRequestId.current++;
+    setProducts([]);
+    setCart([]);
+    setCartOpen(false);
+    setDetailData(null);
+    setMovement(null);
+    setFormOpen(false);
+    setPage(1);
+    setSearch('');
+    setCategoryFilter('ALL');
+    setDeleteAllOpen(false);
+    notify('success','All test stock, invoices and purchases deleted. Import your new stock workbook.');
+    void loadProducts();
+  };
 
   const openDetail = async (id: number) => {
     try {
@@ -311,6 +333,12 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
             >
               <Upload className="w-3.5 h-3.5" />
               Import
+            </button>
+          )}
+          {user.role==='ADMIN' && testResetEnabled && (
+            <button type="button" onClick={()=>setDeleteAllOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-red-700 bg-white border border-red-300 rounded-md hover:bg-red-50">
+              <Trash2 className="w-3.5 h-3.5"/> Delete All Stock
             </button>
           )}
           <button
@@ -1123,6 +1151,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ user, notify, cart, 
       {movement && <StockMovementModal mode={movement.mode} initialProduct={movement.product} cart={cart}
         onAddToCart={line=>{setCart(prev=>prev.some(it=>it.product.id===line.product.id)?prev.map(it=>it.product.id===line.product.id?line:it):[...prev,line]);setCartOpen(true);}}
         onReceived={loadProducts} onClose={()=>setMovement(null)} notify={notify}/>}
+      {deleteAllOpen && <DeleteAllStockDialog onClose={()=>setDeleteAllOpen(false)} onDeleted={handleAllStockDeleted}/>}
       {/* Import Products Modal */}
       <ImportModal
         open={importOpen}

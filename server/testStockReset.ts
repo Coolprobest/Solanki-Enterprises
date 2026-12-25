@@ -1,4 +1,6 @@
 import { db, writeAuditLog } from './db.ts';
+import { requireAdminPassword } from './auth.ts';
+import type { UserProfile } from '../src/shared/types.ts';
 import { importStockRegister } from './stockRegisterImport.ts';
 import { getNextAutomaticInvoiceNumber } from './invoiceService.ts';
 
@@ -13,6 +15,59 @@ export function countTestStockData() {
     purchases:count('purchases'),
     customers:count('customers'),
   };
+}
+
+// Shared by the one-time replacement command and development-only reset.
+function deleteTestStockGraph(): void {
+  // Keep customers, suppliers, users, sessions, settings and the audit trail.
+  db.exec(`
+    DELETE FROM invoice_batch_allocations;
+    DELETE FROM invoice_revisions;
+    DELETE FROM invoice_documents;
+    DELETE FROM invoice_items;
+    DELETE FROM invoice_number_registry;
+    DELETE FROM invoices;
+    DELETE FROM stock_movements;
+    DELETE FROM inventory_batches;
+    DELETE FROM purchase_items;
+    DELETE FROM purchases;
+    DELETE FROM products;
+    DELETE FROM historical_stock_register;
+  `);
+}
+
+export function testStockResetEnabled(): boolean {
+  return process.env.NODE_ENV !== 'production' && process.env.ENABLE_TEST_STOCK_RESET !== 'false';
+}
+
+/** Development-only administrative action. Everything in the reset scope
+ * must be test data. This intentionally creates no backup. */
+export function clearTestStock(params:{
+  user:UserProfile; adminPassword:unknown; confirmation:unknown; confirmTestData:unknown;
+}) {
+  const reject=(message:string,statusCode:number):never=>{throw Object.assign(new Error(message),{statusCode});};
+  if(!testStockResetEnabled())reject('Test stock reset is disabled in production.',403);
+  if(params.user.role!=='ADMIN')reject('Administrator privileges are required.',403);
+  if(params.confirmation!=='DELETE ALL'||params.confirmTestData!==true) {
+    reject('Confirm all documents are test data and type DELETE ALL.',400);
+  }
+  // Password verification and throttling are outside the reset transaction.
+  requireAdminPassword(params.user,params.adminPassword);
+  return db.transaction(()=>{
+    const before=countTestStockData();
+    deleteTestStockGraph();
+    const after=countTestStockData();
+    if(after.products||after.batches||after.occupiedPacks||after.invoices||after.purchases||
+       after.customers!==before.customers||(db.pragma('foreign_key_check') as unknown[]).length) {
+      throw new Error('The stock reset did not reconcile. No changes were committed.');
+    }
+    const nextInvoiceNumber=getNextAutomaticInvoiceNumber();
+    writeAuditLog(params.user.id,params.user.name,'TEST_STOCK_CLEARED','product','stock-register',{
+      before,after,next_invoice_number:nextInvoiceNumber,
+      confirmed_test_data:true,backup_created:false,
+    });
+    return {before,after,nextInvoiceNumber};
+  }).immediate();
 }
 
 /**
@@ -30,23 +85,7 @@ export function replaceTestStock(rows: any[], options:{preview:boolean;expectedD
       }
       const before = countTestStockData();
 
-      // Keep all customers, suppliers, users, settings and authentication data.
-      // Clear the complete document/stock graph in foreign-key order, including
-      // drafts, PDFs, revisions and old number reservations.
-      db.exec(`
-        DELETE FROM invoice_batch_allocations;
-        DELETE FROM invoice_revisions;
-        DELETE FROM invoice_documents;
-        DELETE FROM invoice_items;
-        DELETE FROM invoice_number_registry;
-        DELETE FROM invoices;
-        DELETE FROM stock_movements;
-        DELETE FROM inventory_batches;
-        DELETE FROM purchase_items;
-        DELETE FROM purchases;
-        DELETE FROM products;
-        DELETE FROM historical_stock_register;
-      `);
+      deleteTestStockGraph();
       // The existing importer validates every active SKU and every pack
       // position. A bad workbook rolls the whole reset back, including deletes.
       const imported = importStockRegister(rows,{id:null,name:'Local maintenance'});

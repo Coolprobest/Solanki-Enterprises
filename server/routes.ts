@@ -1,4 +1,5 @@
 import { importStockRegister, previewStockRegister } from './stockRegisterImport.ts';
+import { clearTestStock, countTestStockData, testStockResetEnabled } from './testStockReset.ts';
 import { parseReferencePrice, parseRackPositions } from '../src/shared/stockRegister.ts';
 import crypto from 'crypto';
 import { Router, type Response } from 'express';
@@ -778,14 +779,33 @@ apiRouter.post('/stock/racks/move', requireAuth, requirePermission('canAdjustSto
   } catch (err) { handleError(res,err,'Failed to update rack stock.'); }
 });
 
-apiRouter.get('/products/meta', requireAuth, (_req, res) => {
+apiRouter.get('/products/meta', requireAuth, (req: AuthRequest, res) => {
   try {
     const categories = db.prepare('SELECT id, name FROM product_categories ORDER BY name COLLATE NOCASE ASC').all();
     const units = db.prepare('SELECT id, name FROM product_units ORDER BY name COLLATE NOCASE ASC').all();
-    res.json({ categories, units });
+    res.json({ categories, units, testStockResetEnabled: req.user?.role==='ADMIN' && testStockResetEnabled() });
   } catch (err) {
     handleError(res, err, 'Failed to load product metadata.');
   }
+});
+
+// This temporary test-data action is disabled by the server in production.
+apiRouter.get('/products/test-stock-reset', requireAuth, requireAdmin, (_req,res) => {
+  if(!testStockResetEnabled()){
+    res.status(403).json({error:'Test stock reset is disabled in production.'});return;
+  }
+  try { res.json({counts:countTestStockData()}); }
+  catch(err){handleError(res,err,'Failed to load stock reset counts.');}
+});
+
+apiRouter.post('/products/test-stock-reset', requireAuth, requireAdmin, (req:AuthRequest,res) => {
+  try {
+    const result=clearTestStock({
+      user:req.user!,adminPassword:req.body?.adminPassword,confirmation:req.body?.confirmation,
+      confirmTestData:req.body?.confirmTestData,
+    });
+    res.json({success:true,...result});
+  } catch(err){handleError(res,err,'Failed to clear test stock. No changes were committed.');}
 });
 
 apiRouter.post('/products/units', requireAuth, requirePermission('canManageProducts'), (req, res) => {
